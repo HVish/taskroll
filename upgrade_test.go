@@ -259,7 +259,7 @@ func TestSettingEntries(t *testing.T) {
 		got[e.Key] = e
 		order = append(order, e.Key)
 	}
-	want := []string{"banner", "browse_url", "sizes", "fiscal_year_start", "epic.legend", "epic.fields", "epic.markers", "epic.close_titles", "collections"}
+	want := []string{"name", "banner", "browse_url", "sizes", "fiscal_year_start", "epic.legend", "epic.fields", "epic.markers", "epic.close_titles", "collections"}
 	if !slices.Equal(order, want) {
 		t.Fatalf("keys %v", order)
 	}
@@ -271,6 +271,9 @@ func TestSettingEntries(t *testing.T) {
 	}
 	if fy := got["fiscal_year_start"]; fy.Set || fy.Needs == nil || *fy.Needs != (Format{1, 1}) || string(fy.Value) != "1" {
 		t.Errorf("fiscal_year_start: %+v", fy)
+	}
+	if n := got["name"]; n.Set || !n.Default || n.Needs == nil || *n.Needs != (Format{1, 2}) || string(n.Value) != `""` {
+		t.Errorf("name: %+v", n)
 	}
 	if !strings.Contains(string(got["banner"].Value), "<!--") {
 		t.Errorf("banner is HTML-escaped: %s", got["banner"].Value)

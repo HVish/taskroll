@@ -65,6 +65,16 @@ func newRepo(t *testing.T) *repo {
 	return r
 }
 
+// formatLine is the format a settings file declares, so a test can declare
+// another in its place.
+var formatLine = regexp.MustCompile(`\n  "format": [^\n]*,`)
+
+// withFormat replaces the format raw declares with lines, which open the
+// object and declare one.
+func withFormat(raw, lines string) string {
+	return strings.Replace(formatLine.ReplaceAllString(raw, ""), "{\n", "{\n"+lines, 1)
+}
+
 // demoRepo is a repository holding a copy of examples/demo, committed.
 func demoRepo(t *testing.T) *repo {
 	t.Helper()
@@ -193,7 +203,7 @@ func TestFromScratch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want(t, string(settings), `"format": "`+taskroll.CurrentFormat.String()+`",`, `"fiscal_year_start": 1,`, `"close_titles": false`, `"collections": []`)
+	want(t, string(settings), `"format": "`+taskroll.CurrentFormat.String()+`",`, `"name": "",`, `"fiscal_year_start": 1,`, `"close_titles": false`, `"collections": []`)
 	want(t, r.tr("upgrade"), "already format "+taskroll.CurrentFormat.String())
 	want(t, r.tr("whoami"), "Tester")
 	r.tr("epic", "new", "--slug", "payments", "--title", "Payments", "--intro", "Checkout and refunds.")
@@ -268,7 +278,7 @@ func TestDemoReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(strings.Replace(string(raw), "{\n", "{\n  \"format\": \"1.1\",\n  \"fiscal_year_start\": 4,\n", 1)), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(withFormat(string(raw), "  \"format\": \""+taskroll.CurrentFormat.String()+"\",\n  \"fiscal_year_start\": 4,\n")), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for fy, args := range map[time.Month][]string{4: {"--period", "last-fy"}, 1: {"--period", "last-fy", "--fy-start", "1"}} {
@@ -399,6 +409,8 @@ func TestDemoServe(t *testing.T) {
 	if code != http.StatusOK || !strings.Contains(page, `<div id="root">`) {
 		t.Fatalf("deep link: %d\n%s", code, page)
 	}
+	// The tab names the demo's project from the first paint.
+	want(t, page, "<title>Demo Storefront - taskroll</title>")
 	if csp := hdr.Get("Content-Security-Policy"); strings.Contains(csp, "unsafe-inline") || !strings.Contains(csp, "'nonce-") {
 		t.Fatalf("page csp: %s", csp)
 	}
@@ -445,7 +457,7 @@ func TestNewerMinorSettingsSurviveEveryWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	newer := taskroll.Format{Major: taskroll.FormatMajor, Minor: taskroll.FormatMinor + 1}
-	settings := strings.Replace(string(raw), "{\n", "{\n  \"format\": \""+newer.String()+"\",\n  \"from_the_future\": {\"kept\": true},\n", 1)
+	settings := withFormat(string(raw), "  \"format\": \""+newer.String()+"\",\n  \"from_the_future\": {\"kept\": true},\n")
 	settings = strings.Replace(settings, `"epic": {`, `"epic": {"badge": "new", `, 1)
 	if err := os.WriteFile(path, []byte(settings), 0o644); err != nil {
 		t.Fatal(err)
@@ -487,13 +499,23 @@ func TestNewerMinorSettingsSurviveEveryWrite(t *testing.T) {
 	}
 }
 
-// upgrade moves the demo, which is format 1.0, to the newest format: the
-// format line is the whole diff, the views stay current, and config show
+// upgrade moves the demo, taken back to format 1.0, to the newest format:
+// the format line is the whole diff, the views stay current, and config show
 // then offers the settings the new format adds.
 func TestUpgradeDemo(t *testing.T) {
 	r := demoRepo(t)
-	want(t, r.tr("config", "show"), "fiscal_year_start  default 1  (setting it needs format 1.1")
-	want(t, r.tr("upgrade", "--dry-run"), "would be format 1.0 → "+taskroll.CurrentFormat.String(), "fiscal_year_start")
+	path := filepath.Join(r.dir, "docs", "tasks", taskroll.SettingsFile)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := regexp.MustCompile(`\n  "name": [^\n]*,`).ReplaceAllString(withFormat(string(raw), ""), "")
+	if err := os.WriteFile(path, []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.git("commit", "-qam", "format 1.0")
+	want(t, r.tr("config", "show"), "fiscal_year_start  default 1  (setting it needs format 1.1", `name               default ""  (setting it needs format 1.2`)
+	want(t, r.tr("upgrade", "--dry-run"), "would be format 1.0 → "+taskroll.CurrentFormat.String(), "fiscal_year_start", "name")
 	if diff := r.git("status", "--porcelain"); diff != "" {
 		t.Fatalf("a dry run changed files:\n%s", diff)
 	}

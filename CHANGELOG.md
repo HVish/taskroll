@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+Format 1.2, record schema 1. A tracker that sets `name` is format 1.2: v0.1.2 to v0.3.1 read it with a warning and show the plain title. `init` now starts a tracker at format 1.2. Release it as a minor version (v0.4.0).
+
+- `name` in `taskroll.json` (format 1.2) names the project: the web UI's browser tab reads `<name> - taskroll`, with the open item's id in front (`PAY-001 - Acme Shop - taskroll`), and the board's header shows it beside the wordmark. Without it the tab reads `taskroll` as before. It is one line of at most 80 characters.
+- Go API: `web.Title`, and `Meta.Name` in `/api/meta`.
+
 ## v0.3.1 (2026-10-11)
 
 Format 1.1, record schema 1. Upgrade every machine: an older release still lets `done --on` write a date that is no calendar day, and once one is committed this release refuses the tracker until that line is fixed by hand.

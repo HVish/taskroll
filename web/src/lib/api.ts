@@ -48,6 +48,7 @@ export interface EpicSummary {
 }
 
 export interface Meta {
+  name?: string;
   actor: string;
   statuses: Status[];
   sizes: string[] | null;

@@ -50,6 +50,15 @@ export function App() {
     api.meta().then(setMeta).catch((e: Error) => say(e.message, true));
   }, [version, say]);
 
+  // The tab names the project, and the item when one is open, so several
+  // boards and items open at once can be told apart. The server renders the
+  // project's title for the first paint; this keeps it current.
+  useEffect(() => {
+    if (!meta) return;
+    const base = meta.name ? `${meta.name} - taskroll` : "taskroll";
+    document.title = itemId ? `${itemId} - ${base}` : base;
+  }, [meta, itemId]);
+
   useEffect(() => {
     let live = true;
     const t = window.setTimeout(
@@ -107,6 +116,7 @@ export function App() {
       <header className="flex flex-wrap items-center gap-3 border-b px-4 py-3 sm:px-6">
         <div className="flex items-baseline gap-2">
           <span className="text-base font-semibold tracking-tight">taskroll</span>
+          {meta?.name && <span className="max-w-[16rem] truncate text-sm font-medium">{meta.name}</span>}
           {meta && <span className="hidden text-xs text-muted-foreground sm:inline">as {meta.actor}</span>}
         </div>
         <Tabs value={view} onValueChange={changeView}>

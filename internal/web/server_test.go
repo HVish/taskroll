@@ -200,6 +200,36 @@ func TestReadsAndWrites(t *testing.T) {
 	}
 }
 
+// The tab names the project, escaped, and stays plain without one.
+func TestPageTitle(t *testing.T) {
+	s, dir := fixture(t)
+	title := func() string {
+		page := s.do(t, req{method: "GET", path: "/items/D-001", cookie: true}).Body.String()
+		return strings.SplitN(strings.SplitN(page, "<title>", 2)[1], "</title>", 2)[0]
+	}
+	if got := title(); got != "taskroll" {
+		t.Errorf("no name: %q", got)
+	}
+	settings := `{"format": "1.2", "name": "Acme <script>alert(1)</script> & Co"}`
+	if err := os.WriteFile(filepath.Join(dir, taskroll.SettingsFile), []byte(settings), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := title(); got != "Acme &lt;script&gt;alert(1)&lt;/script&gt; &amp; Co - taskroll" {
+		t.Errorf("named: %q", got)
+	}
+	var m Meta
+	if err := json.Unmarshal(s.do(t, req{method: "GET", path: "/api/meta", cookie: true}).Body.Bytes(), &m); err != nil || m.Name != "Acme <script>alert(1)</script> & Co" {
+		t.Errorf("meta name: %q %v", m.Name, err)
+	}
+	// A tracker that does not read still serves the shell, which reports why.
+	if err := os.WriteFile(filepath.Join(dir, taskroll.SettingsFile), []byte(`{"name": `), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := title(); got != "taskroll" {
+		t.Errorf("broken settings: %q", got)
+	}
+}
+
 func TestBodyIsBounded(t *testing.T) {
 	s, _ := fixture(t)
 	big := `{"body":"` + strings.Repeat("x", maxBody) + `"}`
