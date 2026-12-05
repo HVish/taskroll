@@ -92,6 +92,8 @@ A tracker with no `taskroll.json` gets the defaults, which `init` writes out in 
 
 A financial year that does not open in January is set with `"fiscal_year_start": 4` (April), which `burndown --period quarter` and `--period fy` count from. It arrived in format 1.1, so a file that sets it declares `"format": "1.1"`; releases before v0.2.0 cannot read it.
 
+`"name": "Acme Shop"` names the project, and `taskroll serve` shows it in the browser tab as `Acme Shop - taskroll` (with the item's id in front while one is open) and in the board's header, so boards of several projects open at once can be told apart. Without it the tab reads `taskroll`. It arrived in format 1.2, so a file that sets it declares `"format": "1.2"`; run `taskroll upgrade` first.
+
 Each epic field becomes a flag (`--quarter Q3`) and each marker a switch (`--urgent`) on `add` and `edit`; each collection is filed with `taskroll new <type>` and its fields become flags too. A collection with a `series` numbers its entries (`TD-001`); one without names them by a slug from the title. The workflow is fixed (`todo`, `in_progress`, `in_review`, `done`, `dropped`): merging, velocity and every view depend on what the statuses mean.
 
 ## Linking to items

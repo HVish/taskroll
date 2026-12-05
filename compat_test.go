@@ -227,6 +227,25 @@ func TestSettingsKeyNeedsItsFormat(t *testing.T) {
 	}
 }
 
+// The project name is one line that fits a browser tab, and arrived in 1.2.
+func TestProjectName(t *testing.T) {
+	if _, err := LoadSettings(writeSettings(t, `{"format": "1.1", "name": "Shop"}`)); err == nil || !strings.Contains(err.Error(), `name needs "format": "1.2"`) {
+		t.Errorf("name at 1.1: %v", err)
+	}
+	s, err := LoadSettings(writeSettings(t, `{"format": "1.2", "name": "Acme <Shop> & Co"}`))
+	if err != nil || s.Name != "Acme <Shop> & Co" {
+		t.Fatalf("have %+v %v", s, err)
+	}
+	for _, bad := range []string{`" Shop"`, `"Shop "`, `"   "`, `"Shop\nfront"`, `"Shop\tfront"`, `"` + strings.Repeat("é", maxNameLen+1) + `"`} {
+		if _, err := LoadSettings(writeSettings(t, `{"format": "1.2", "name": `+bad+`}`)); err == nil || !strings.Contains(err.Error(), "name") {
+			t.Errorf("name %s: want an error, got %v", bad, err)
+		}
+	}
+	if _, err := LoadSettings(writeSettings(t, `{"format": "1.2", "name": "`+strings.Repeat("é", maxNameLen)+`"}`)); err != nil {
+		t.Errorf("a name of %d characters: %v", maxNameLen, err)
+	}
+}
+
 func TestNoDuplicateKeys(t *testing.T) {
 	for _, ok := range []string{
 		`{"a":1,"b":{"a":2},"c":[{"a":1},{"a":2}]}`,

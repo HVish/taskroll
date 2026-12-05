@@ -33,6 +33,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io/fs"
 	"net"
 	"net/http"
@@ -226,9 +227,20 @@ func (s *Server) valid(t string) bool {
 	return subtle.ConstantTimeCompare([]byte(t), []byte(s.token)) == 1
 }
 
+// Title is what the browser tab shows for a project: "<name> - taskroll",
+// or taskroll alone when the tracker names none. The UI composes the same.
+func Title(name string) string {
+	if name == "" {
+		return "taskroll"
+	}
+	return name + " - taskroll"
+}
+
 // page is the application shell, for the root and for an item's own URL.
 // The token and a fresh style nonce reach the script through meta tags it
-// reads, never through inline script.
+// reads, never through inline script. The title is the project's from the
+// first paint; a tracker that does not read leaves it plain, and the UI
+// reports why.
 func (s *Server) page(w http.ResponseWriter, _ *http.Request) {
 	raw, err := dist.ReadFile("dist/index.html")
 	if err != nil {
@@ -241,7 +253,11 @@ func (s *Server) page(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	nonce := base64.StdEncoding.EncodeToString(b)
-	page := strings.NewReplacer("{{TOKEN}}", s.token, "{{NONCE}}", nonce).Replace(string(raw))
+	title := Title("")
+	if p, err := s.Open(); err == nil {
+		title = Title(p.Settings.Name)
+	}
+	page := strings.NewReplacer("{{TOKEN}}", s.token, "{{NONCE}}", nonce, "{{TITLE}}", html.EscapeString(title)).Replace(string(raw))
 	w.Header().Set("Content-Security-Policy", fmt.Sprintf(csp, " 'nonce-"+nonce+"'"))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte(page))
@@ -267,6 +283,7 @@ func decode(r *http.Request, v any) error {
 
 // Meta is what the forms and filters need to know about the tracker.
 type Meta struct {
+	Name     string                 `json:"name,omitempty"` // the project's, from the settings
 	Actor    string                 `json:"actor"`
 	Statuses []string               `json:"statuses"`
 	Sizes    []string               `json:"sizes"`
@@ -284,7 +301,7 @@ func (s *Server) meta(w http.ResponseWriter, _ *http.Request) {
 		fail(w, http.StatusInternalServerError, err)
 		return
 	}
-	m := Meta{Actor: s.Actor, Statuses: taskroll.Statuses, Fields: p.Settings.Epic.Fields, Markers: p.Settings.Epic.Markers, Series: map[string][]string{}}
+	m := Meta{Name: p.Settings.Name, Actor: s.Actor, Statuses: taskroll.Statuses, Fields: p.Settings.Epic.Fields, Markers: p.Settings.Epic.Markers, Series: map[string][]string{}}
 	for _, z := range p.Settings.Sizes {
 		m.Sizes = append(m.Sizes, z.Name)
 	}

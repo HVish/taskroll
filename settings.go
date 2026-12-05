@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // SettingsFile sits in the tracker directory and defines the tracker: what
@@ -33,6 +35,11 @@ type Settings struct {
 	// without a format is 1.0. Version returns the two together.
 	Format      int `json:"format,omitempty"`
 	FormatMinor int `json:"-"`
+	// Name is the project the tracker belongs to. The web UI shows it in
+	// the browser tab, as "<name> - taskroll", and in its header, so boards
+	// of several projects open at once can be told apart. Empty shows
+	// taskroll alone. Format 1.2.
+	Name string `json:"name,omitempty"`
 	// Banner is the line under a generated file's heading that says it is
 	// generated. %s becomes the data file's name.
 	Banner string `json:"banner,omitempty"`
@@ -94,6 +101,9 @@ func DefaultSettings() Settings {
 		Sizes:  []SizeSpec{{"S", 1}, {"M", 2.5}, {"L", 4.5}},
 	}
 }
+
+// maxNameLen bounds a project name, which has to fit a browser tab.
+const maxNameLen = 80
 
 var (
 	sizeName   = regexp.MustCompile(`^[A-Z0-9]{1,4}$`)
@@ -173,6 +183,9 @@ func (s Settings) Validate() error {
 	}
 	if strings.Count(s.Banner, "%s") != 1 || strings.ContainsAny(s.Banner, "\n\r") {
 		return fmt.Errorf("banner must be one line holding %%s once, for the data file's name")
+	}
+	if s.Name != "" && (strings.TrimSpace(s.Name) != s.Name || utf8.RuneCountInString(s.Name) > maxNameLen || strings.ContainsFunc(s.Name, unicode.IsControl)) {
+		return fmt.Errorf("name %q must be one line of at most %d characters, without space around it", s.Name, maxNameLen)
 	}
 	if s.BrowseURL != "" {
 		u, err := url.Parse(s.BrowseURL)
@@ -334,6 +347,7 @@ func hasPath(doc map[string]any, path []string) bool {
 // Settings.
 type settingsFile struct {
 	Format          Format           `json:"format"`
+	Name            *string          `json:"name,omitempty"`
 	Banner          string           `json:"banner"`
 	BrowseURL       string           `json:"browse_url"`
 	Sizes           []SizeSpec       `json:"sizes"`
@@ -360,6 +374,9 @@ func fullSettings(s Settings, f Format) settingsFile {
 	if f.Minor >= 1 {
 		fy := max(s.FiscalYearStart, 1)
 		out.FiscalYearStart = &fy
+	}
+	if f.Minor >= 2 {
+		out.Name = &s.Name
 	}
 	// Empty lists are written as [] rather than null, as a person would.
 	if out.Sizes == nil {

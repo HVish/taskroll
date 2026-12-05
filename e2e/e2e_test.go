@@ -193,7 +193,7 @@ func TestFromScratch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want(t, string(settings), `"format": "`+taskroll.CurrentFormat.String()+`",`, `"fiscal_year_start": 1,`, `"close_titles": false`, `"collections": []`)
+	want(t, string(settings), `"format": "`+taskroll.CurrentFormat.String()+`",`, `"name": "",`, `"fiscal_year_start": 1,`, `"close_titles": false`, `"collections": []`)
 	want(t, r.tr("upgrade"), "already format "+taskroll.CurrentFormat.String())
 	want(t, r.tr("whoami"), "Tester")
 	r.tr("epic", "new", "--slug", "payments", "--title", "Payments", "--intro", "Checkout and refunds.")

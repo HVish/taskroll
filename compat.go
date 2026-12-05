@@ -30,7 +30,7 @@ import (
 // it.
 const (
 	FormatMajor = 1
-	FormatMinor = 1
+	FormatMinor = 2
 )
 
 // FormatVersion is the newest major format.
@@ -53,6 +53,7 @@ type minorSetting struct {
 // minorSettings are the keys each minor added, oldest first.
 var minorSettings = []minorSetting{
 	{"fiscal_year_start", 1, "month the financial year opens, 1 to 12; default 1 (January)"},
+	{"name", 2, "project name the web UI shows in the browser tab, as \"<name> - taskroll\"; default none (taskroll alone)"},
 }
 
 // Format is a tracker format, MAJOR.MINOR. In taskroll.json it is a number
