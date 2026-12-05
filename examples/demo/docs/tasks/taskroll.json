@@ -1,4 +1,6 @@
 {
+  "format": "1.2",
+  "name": "Demo Storefront",
   "browse_url": "https://github.com/hvish/taskroll/blob/main/examples/demo/docs/tasks",
   "sizes": [
     {
