@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## v0.4.0 (2026-12-05)
 
-Format 1.2, record schema 1. A tracker that sets `name` is format 1.2: v0.1.2 to v0.3.1 read it with a warning and show the plain title. `init` now starts a tracker at format 1.2. Release it as a minor version (v0.4.0).
+Format 1.2, record schema 1. Built with Go 1.26.11, which fixes two vulnerabilities reachable from `serve`, so upgrade every machine that runs it. `init` now starts a tracker at format 1.2. Existing trackers stay at their format until someone runs `taskroll upgrade`. A tracker that sets `name` must be format 1.2: v0.1.2 to v0.3.1 read it with a warning and show the plain title, and v0.1.0 and v0.1.1 cannot read it.
 
 - `name` in `taskroll.json` (format 1.2) names the project: the web UI's browser tab reads `<name> - taskroll`, with the open item's id in front (`PAY-001 - Acme Shop - taskroll`), and the board's header shows it beside the wordmark. Without it the tab reads `taskroll` as before. It is one line of at most 80 characters.
+- `examples/demo` is format 1.2 and names its project, `Demo Storefront`.
+- Built with Go 1.26.11, which fixes GO-2026-6859 (an HTTP/1 server crash from a `MaxBytesReader` race in `net/http`, which `serve` uses on every write) and GO-2026-6809 (compromised intermediate certificates still trusted by `crypto/x509`).
 - Go API: `web.Title`, and `Meta.Name` in `/api/meta`.
 
 ## v0.3.1 (2026-10-11)
