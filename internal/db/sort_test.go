@@ -477,7 +477,7 @@ func TestExportKeepsTheOrder(t *testing.T) {
 		t.Errorf("in a repository: %s", have)
 	}
 	back := created(t)
-	if _, err := back.Import("SHOP", dir, "", nil); err != nil {
+	if _, err := back.Import("SHOP", dir, "", anyone, nil); err != nil {
 		t.Fatal(err)
 	}
 	bv := back.For("7", anyone)

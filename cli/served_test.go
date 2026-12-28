@@ -71,7 +71,7 @@ func TestFieldsNamedLikeFlags(t *testing.T) {
 		"collections":[{"dir":"debt","type":"debt","keys":["id","title","type","status",` + strings.Join(keys, ",") + `]}]`
 	dir := trackerWith(t, settings)
 	_, d, all := newStore(t)
-	if _, err := d.Import("ODD", dir, "", nil); err != nil {
+	if _, err := d.Import("ODD", dir, "", everything, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{

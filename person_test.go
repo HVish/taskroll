@@ -9,7 +9,8 @@ import (
 func TestCheckPersonName(t *testing.T) {
 	for name, ok := range map[string]bool{
 		"robin": true, "Åsa Öberg-Ek": true, "山田": true, "@robin": true, "robin @ work": true, "": false, " robin": false,
-		"robin@example.com": false, "Robin <robin@example.com>": false, "a\nb": false, "a\u202eb": false, strings.Repeat("x", 101): false,
+		"robin@example.com": false, "Robin <robin@example.com>": false, "a\nb": false, "a\u202eb": false, "robin\u3164": false, "robin\ufe0f": false, "robin\u2800": false,
+		"#3": false, "robin#3": false, "Me": false, "none": false, "Mel": true, "C# robin": true, "account 3": true, strings.Repeat("x", 101): false,
 	} {
 		if err := CheckPersonName(name); (err == nil) != ok {
 			t.Errorf("%q: %v", name, err)

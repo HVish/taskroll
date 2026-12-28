@@ -442,7 +442,7 @@ func TestExportWithTrash(t *testing.T) {
 		t.Errorf("a repository goes on with %s %v", id, err)
 	}
 	d2 := created(t)
-	if _, err := d2.Import("SHOP", dir, "", nil); err != nil {
+	if _, err := d2.Import("SHOP", dir, "", anyone, nil); err != nil {
 		t.Fatal(err)
 	}
 	if it, x := item(t, d2.For("7", anyone), "SHOP-4"); !slices.Equal(it.Depends, []string{"SHOP-3"}) || x.Ready(it) {
@@ -598,7 +598,7 @@ func TestDeleteProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	// An export taken before is how a deleted project comes back.
-	if _, err := d.Import("SHOP", kept, "", nil); err != nil {
+	if _, err := d.Import("SHOP", kept, "", anyone, nil); err != nil {
 		t.Fatal(err)
 	}
 	sound(t, d)

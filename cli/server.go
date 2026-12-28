@@ -223,6 +223,7 @@ func hostedConfig(store *db.DB, origin string, may db.Access) web.HostedConfig {
 			return runServed(board(account).View, actor, req) // which deletes no project
 		},
 		SignedIn: store.SignedIn,
+		Name:     store.Name,
 		Check:    store.Check,
 	}
 }
@@ -300,7 +301,12 @@ func serverImportCmd() *cobra.Command {
 			if mapFile != "" {
 				ready = func(res db.Imported) error { return writeMap(mapFile, res.IDs) }
 			}
-			res, err := d.Import(key, args[1], name, ready)
+			// Tasks go only to accounts on the server's list, as on the board.
+			s, err := readServerSettings()
+			if err != nil {
+				return err
+			}
+			res, err := d.Import(key, args[1], name, mayUse(s.Login.Accounts), ready)
 			if err != nil {
 				return err
 			}

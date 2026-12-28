@@ -89,7 +89,7 @@ func (tr *tracker) listCmd() *cobra.Command {
 					f.Fields[k] = v
 				}
 			}
-			if len(assignees) > 0 {
+			if cmd.Flags().Changed("assignee") {
 				if tr.served == nil {
 					return taskroll.ErrNoAccounts
 				}
@@ -140,7 +140,7 @@ func (tr *tracker) listCmd() *cobra.Command {
 	tr.projectFlag(cmd, oneProjectHelp+", or "+allProjects)
 	fl.StringSliceVar(&f.Labels, "label", nil, "label the item must carry, e.g. pilot")
 	fl.StringSliceVar(&f.Sizes, "size", nil, "S, M or L")
-	fl.StringSliceVar(&assignees, "assignee", nil, "who it is for: a name, me, or none; on a server")
+	fl.StringArrayVar(&assignees, "assignee", nil, "who it is for: a name, me, or none; repeat for more; on a server")
 	fl.StringArrayVar(&fields, "field", nil, "custom field match, key=value (e.g. phase=2, track=B)")
 	fl.BoolVar(&f.Ready, "ready", false, "todo with every dependency done")
 	fl.BoolVar(&f.Blocked, "blocked", false, "open with an unmet dependency")
@@ -154,7 +154,8 @@ func (tr *tracker) listCmd() *cobra.Command {
 // listRow is an item plus the joins a reader of one record cannot compute.
 type listRow struct {
 	taskroll.Item
-	Assignee   string   `json:"assignee,omitempty"` // by the name that tells them apart
+	Assignee   string   `json:"assignee,omitempty"`      // by the name that tells them apart
+	NoAccess   bool     `json:"assignee_gone,omitempty"` // the assignee cannot use the project (any more)
 	Epic       string   `json:"epic"`
 	Ready      bool     `json:"ready"`
 	BlockedBy  []string `json:"blocked_by,omitempty"`
@@ -166,7 +167,7 @@ type listRow struct {
 
 func rowFor(p *taskroll.Project, x *taskroll.Index, it taskroll.Item) listRow {
 	ids, prose := x.Blockers(it)
-	r := listRow{Item: it, Assignee: it.Assignee.Label(), Epic: x.EpicOf(it.ID), Ready: x.Ready(it), Dependents: x.Dependents(it.ID), Former: x.Former(it.ID), URL: p.URL(x, it)}
+	r := listRow{Item: it, Assignee: it.Assignee.Label(), NoAccess: it.Assignee.Gone, Epic: x.EpicOf(it.ID), Ready: x.Ready(it), Dependents: x.Dependents(it.ID), Former: x.Former(it.ID), URL: p.URL(x, it)}
 	if it.Open() {
 		r.BlockedBy, r.Conditions = ids, prose
 	}

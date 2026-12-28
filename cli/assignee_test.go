@@ -88,7 +88,7 @@ func (tm *team) signIn(sub, username, name string) {
 	}
 	tm.who[sub] = m
 	var made struct{ Token string }
-	if err := json.Unmarshal([]byte(tm.post(sub, "/api/tokens", `{"name":"`+strings.Fields(cmp.Or(name, username))[0]+`"}`, http.StatusOK)), &made); err != nil {
+	if err := json.Unmarshal([]byte(tm.post(sub, "/api/tokens", `{"name":"`+strings.Trim(strings.Fields(cmp.Or(name, username))[0], ",")+`"}`, http.StatusOK)), &made); err != nil {
 		tm.t.Fatal(err)
 	}
 	m.token = made.Token
@@ -279,11 +279,13 @@ func TestIntroduceFromTheLog(t *testing.T) {
 {"at":"x","account":"b","actor":"kim@example.com","via":"board","args":["sign-in"]}
 {"at":"x","account":"c","actor":"c","via":"board","args":["sign-in"]}
 {"at":"x","account":"off","actor":"off the list","via":"board","args":["sign-in"]}
+{"at":"x","acc{"at":"x","account":"a","actor":"lost","via":"board","args":["sign-in"]}
+{"at":"x","account":"d","actor":"dana","via":"board","args":["sign-in"]}
 {"at":"x","acc`
 	if err := os.WriteFile(filepath.Join(state, "audit.jsonl"), []byte(log), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	accounts := []string{"a", "b", "c", "new"}
+	accounts := []string{"a", "b", "c", "d", "new"}
 	for range 2 { // the second start changes nothing
 		if err := introduce(store, accounts, state); err != nil {
 			t.Fatal(err)
@@ -297,11 +299,80 @@ func TestIntroduceFromTheLog(t *testing.T) {
 	for _, p := range people {
 		names = append(names, p.Name)
 	}
-	if err != nil || !slices.Equal(names, []string{"account 2", "account 3", "robin"}) || me != 1 {
+	if err != nil || !slices.Equal(names, []string{"account 2", "account 3", "dana", "robin"}) || me != 1 {
 		t.Errorf("%q %d %v", names, me, err)
 	}
 	if err := introduce(created(t), accounts, filepath.Join(data, "nowhere")); err != nil {
 		t.Error(err)
+	}
+}
+
+// One who is off the list keeps the tasks, and everything that shows them says so.
+func TestAssigneeOffTheList(t *testing.T) {
+	tm := newTeam(t)
+	if _, err := tm.store.SignedIn("sub-off", "robin"); err != nil {
+		t.Fatal(err)
+	}
+	me := "me"
+	if err := tm.store.For("sub-off", everything).On("SHOP-2", func(p *taskroll.Project, id string) error {
+		_, err := p.Edit("ana", id, taskroll.Edit{Assignee: &me})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tm.run(kimSub, 200, "edit", "SHOP-3", "--assignee", "robin") // the other one, who is on it
+	gone := web.Person{ID: "#3", Name: "robin", Gone: true}
+	var row assigned
+	if got := tm.get(kimSub, "/api/items/SHOP-2", &row); row.Assignee == nil || *row.Assignee != gone {
+		t.Error(got)
+	}
+	var meta struct{ People []web.Person }
+	if got := tm.get(kimSub, "/api/meta?project=SHOP", &meta); !slices.Contains(meta.People, gone) {
+		t.Error(got)
+	}
+	if got := tm.run(kimSub, 200, "show", "SHOP-2"); !strings.Contains(got, "robin (no access)") {
+		t.Error(got)
+	}
+	if got := tm.run(kimSub, 200, "show", "SHOP-3"); strings.Contains(got, "no access") {
+		t.Error(got)
+	}
+	var rows []struct {
+		ID   string `json:"id"`
+		Gone bool   `json:"assignee_gone"`
+	}
+	if err := json.Unmarshal([]byte(tm.run(kimSub, 200, "list", "--json")), &rows); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.Gone != (r.ID == "SHOP-2") {
+			t.Errorf("%+v", r)
+		}
+	}
+}
+
+func TestListByAssignee(t *testing.T) {
+	tm := newTeam(t)
+	tm.signIn(kimSub, "Berg, Kim", "")
+	tm.run(kimSub, 200, "edit", "SHOP-2", "--assignee", "Berg, Kim")
+	for _, c := range []struct {
+		args []string
+		want string
+	}{{[]string{"Berg, Kim"}, "SHOP-2"}, {[]string{""}, "SHOP-3"}, {[]string{"me", "none"}, "SHOP-2 SHOP-3"}} {
+		args := []string{"list", "--json"}
+		for _, a := range c.args {
+			args = append(args, "--assignee", a)
+		}
+		var rows []struct{ ID string }
+		if err := json.Unmarshal([]byte(tm.run(kimSub, 200, args...)), &rows); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, r := range rows {
+			got = append(got, r.ID)
+		}
+		if strings.Join(got, " ") != c.want {
+			t.Errorf("%q: %q", c.args, got)
+		}
 	}
 }
 

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -232,7 +233,7 @@ func openAudit(dir string) (*auditLog, error) {
 
 // SignedInAs is the name that each account last signed in with, by the log of
 // changes in a state directory. It is for a database that does not know them
-// yet, so a log that breaks off gives what is before that.
+// yet. A line that a crash cut off is left out, and the ones after it are read.
 func SignedInAs(state string) (map[string]string, error) {
 	f, err := os.Open(filepath.Join(state, "audit.jsonl"))
 	if errors.Is(err, os.ErrNotExist) {
@@ -243,16 +244,17 @@ func SignedInAs(state string) (map[string]string, error) {
 	}
 	defer func() { _ = f.Close() }()
 	names := map[string]string{}
-	for dec := json.NewDecoder(f); ; {
+	for in := bufio.NewReader(f); ; {
+		line, err := in.ReadBytes('\n')
 		var e auditEntry
-		if err := dec.Decode(&e); err != nil {
-			if !errors.Is(err, io.EOF) {
-				log.Printf("audit: %v", err)
-			}
+		if json.Unmarshal(line, &e) == nil && e.Error == "" && slices.Equal(e.Args, []string{"sign-in"}) {
+			names[e.Account] = nameOf(e.Account, e.Actor)
+		}
+		if errors.Is(err, io.EOF) {
 			return names, nil
 		}
-		if e.Error == "" && slices.Equal(e.Args, []string{"sign-in"}) {
-			names[e.Account] = nameOf(e.Account, e.Actor)
+		if err != nil {
+			return nil, err
 		}
 	}
 }

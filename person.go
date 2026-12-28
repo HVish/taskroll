@@ -62,27 +62,45 @@ const maxPersonName = 100
 
 var address = regexp.MustCompile(`\S@\S`)
 
+// Visible says whether r may be in a person's name: one that does not show would
+// make two names look like one.
+func Visible(r rune) bool {
+	return unicode.IsGraphic(r) && !unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) && r != '\u2800'
+}
+
+// choice matches what PickPerson reads as something else than a name.
+var choice = regexp.MustCompile(`(?i)^(me|none)$|#[0-9]`)
+
 // CheckPersonName says whether name can be shown for a person. An e-mail
-// address cannot: a tracker neither keeps nor shows them.
+// address cannot: a tracker neither keeps nor shows them. Nor can what is a way
+// to choose somebody else, such as robin#3.
 func CheckPersonName(name string) error {
 	switch {
 	case name == "" || strings.TrimSpace(name) != name:
 		return fmt.Errorf("%q is not a name", name)
 	case len(name) > maxPersonName:
 		return fmt.Errorf("a name has at most %d bytes", maxPersonName)
-	case strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsGraphic(r) }):
+	case strings.ContainsFunc(name, func(r rune) bool { return !Visible(r) }):
 		return fmt.Errorf("the name %q has characters that do not show", name)
 	case address.MatchString(name):
 		return errors.New("a person goes by a name here, not by an e-mail address")
+	case choice.MatchString(name):
+		return fmt.Errorf("the name %q would stand for somebody else where a person is chosen", name)
 	}
 	return nil
 }
 
+// Unnamed says whether name is what a server calls an account that has no name
+// to show: account and its number. On another server that is somebody else.
+func Unnamed(name string) bool { return unnamed.MatchString(name) }
+
+var unnamed = regexp.MustCompile(`(?i)^account [0-9]+$`)
+
 // PickPerson finds whom somebody means: a name, in any case; the name with the
 // number, robin#3, where two share it; the number alone, #3; "me", who is the
 // one numbered me; or "none", also "", for nobody.
-func PickPerson(choice string, from []Person, me int) (Person, error) {
-	choice = strings.TrimSpace(choice)
+func PickPerson(asked string, from []Person, me int) (Person, error) {
+	asked = strings.TrimSpace(asked)
 	is := func(match func(p Person) bool) (found []Person) {
 		for _, p := range from {
 			if match(p) {
@@ -92,20 +110,20 @@ func PickPerson(choice string, from []Person, me int) (Person, error) {
 		return found
 	}
 	var found []Person
-	switch lower := strings.ToLower(choice); {
+	switch lower := strings.ToLower(asked); {
 	case lower == "none" || lower == "":
 		return Person{}, nil
 	case lower == "me":
 		if found = is(func(p Person) bool { return me != 0 && p.ID == me }); len(found) == 0 {
 			return Person{}, errors.New("the server does not know your name yet: sign in on the board once")
 		}
-	case handle.MatchString(choice):
-		if found = is(func(p Person) bool { return p.Handle() == choice }); len(found) == 0 {
-			return Person{}, fmt.Errorf("%s cannot be assigned here (any more)", choice)
+	case handle.MatchString(asked):
+		if found = is(func(p Person) bool { return p.Handle() == asked }); len(found) == 0 {
+			return Person{}, fmt.Errorf("%s cannot be assigned here (any more)", asked)
 		}
 	default:
 		found = is(func(p Person) bool {
-			return strings.EqualFold(p.Name, choice) || strings.EqualFold(p.numbered(), choice)
+			return strings.EqualFold(p.Name, asked) || strings.EqualFold(p.numbered(), asked)
 		})
 	}
 	names := func(of []Person, name func(Person) string) string {
@@ -122,11 +140,11 @@ func PickPerson(choice string, from []Person, me int) (Person, error) {
 	case len(found) == 1:
 		return found[0], nil
 	case len(found) > 1:
-		return Person{}, fmt.Errorf("%d people are called %q; choose one of %s", len(found), choice, names(found, Person.numbered))
+		return Person{}, fmt.Errorf("%d people are called %q; choose one of %s", len(found), asked, names(found, Person.numbered))
 	case len(from) == 0:
-		return Person{}, fmt.Errorf("nobody is called %q; an account can be chosen once it has signed in", choice)
+		return Person{}, fmt.Errorf("nobody is called %q; an account can be chosen once it has signed in", asked)
 	}
-	return Person{}, fmt.Errorf("nobody who can be assigned here is called %q; choose one of %s, or me, or none", choice, names(from, Person.Label))
+	return Person{}, fmt.Errorf("nobody who can be assigned here is called %q; choose one of %s, or me, or none", asked, names(from, Person.Label))
 }
 
 var handle = regexp.MustCompile(`^#[0-9]{1,9}$`)

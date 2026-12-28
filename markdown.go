@@ -124,6 +124,9 @@ func (md Markdown) LineBody(it Item) string {
 	if it.Component != "" {
 		segs = append(segs, "Component: "+it.Component)
 	}
+	if it.Assignee.Name != "" {
+		segs = append(segs, "Assignee: "+it.Assignee.Name)
+	}
 	for _, f := range md.Fields {
 		if v := it.Fields[f.Key]; v != "" {
 			segs = append(segs, f.Label+": "+v)

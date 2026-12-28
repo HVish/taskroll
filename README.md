@@ -249,15 +249,15 @@ On the board, drag the handle at the left of an epic in the Epics view, or of a 
 ```sh
 taskroll add --epic SHOP-1 --title 'Refunds' --assignee me
 taskroll edit SHOP-2 --assignee robin            # or none
-taskroll list --assignee me                      # or a name, or none
+taskroll list --assignee me                      # or a name, or none; repeat it for more
 ```
 
 A task is for one person or for nobody, and starts with nobody. An epic has no assignee. On the board, set it in the details of a task or when creating one. Cards, lists and an epic's child items show it, and "Only mine" and "Assignee" among the filters go by it.
 
 - **Those to choose from** are the accounts on the server's list that have signed in on the board at least once. `me` is whoever the token belongs to. A name that nobody has, or that several have, is refused with the choices listed.
-- **A person is an account, not a name.** The name shown is the one from their last sign-in, and their tasks follow when it changes. Where two have the same one, a number tells them apart: `robin#3`, which is also how to choose. The number is the server's own. The provider's id stays on the server: the board, the commands and exports never show it. An e-mail address is never shown or stored as a name: an account that has no other goes by `account 3`.
+- **A person is an account, not a name.** The name shown is the one from their last sign-in, and their tasks follow when it changes. Where two have the same one, a number tells them apart: `robin#3`, which is also how to choose. The number is the server's own. The provider's id stays on the server: the board, the commands and exports never show it. An e-mail address is never shown or stored as a name: an account that has no other goes by `account 3`. So does one whose name would choose somebody else, such as `robin#3` or `none`. `--json` has `assignee_gone` for one without access.
 - **An account taken off the list** keeps its tasks, marked "no access", and gets no new ones. Give them to somebody else with `--assignee`.
-- **An export has the name.** An import gives a task to the account that has exactly that name, if there is just one, and prints whom it gave how many. Any other name stays on its tasks, marked "no access", and is no account's, also when somebody of that name signs in later.
+- **An export has the name.** An import gives a task to the account on the server's list that has exactly that name, if there is just one, and prints whom it gave how many. It reads the list from the settings that `server setup` wrote. Any other name stays on its tasks, marked "no access", and is no account's, also when somebody of that name signs in later.
 - **In a repository** there are no accounts, so `--assignee` is refused. Names that came with an export are kept and shown.
 
 ### Deleting

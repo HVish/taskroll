@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -72,6 +73,8 @@ type HostedConfig struct {
 	// SignedIn is told of an account that signs in, by the name it can be shown
 	// by, if any, and returns the name it goes by.
 	SignedIn func(account, name string) (string, error)
+	// Name is what an account goes by, "" for one that is not known.
+	Name func(account string) (string, error)
 	// Run runs one command for an account, as actor.
 	Run func(account, actor string, req CommandRequest) (Ran, error)
 	// Check reports whether the records can be read.
@@ -571,16 +574,16 @@ func (h *Hosted) identify(ctx context.Context, p *oidc.Provider, conf *oauth2.Co
 
 // nameOf is the first of the names that can be shown for an account. Its id
 // is not one, and neither is an e-mail address, which some providers have as
-// the name of a user.
+// the name of a user, nor what the server calls an account without a name.
 func nameOf(account string, names ...string) string {
 	for _, n := range names {
 		n = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
-			if unicode.IsGraphic(r) || unicode.IsSpace(r) {
+			if taskroll.Visible(r) || unicode.IsSpace(r) {
 				return r
 			}
 			return -1
 		}, n)), " ")
-		if n != account && taskroll.CheckPersonName(n) == nil {
+		if n != account && !taskroll.Unnamed(n) && taskroll.CheckPersonName(n) == nil {
 			return n
 		}
 	}
@@ -602,7 +605,14 @@ func (h *Hosted) command(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusBadRequest, err.Error())
 		return
 	}
-	actor := t.User + " (" + t.Name + ")"
+	// The name of now, not of when the token was made.
+	name, err := h.cfg.Name(t.Account)
+	if err != nil {
+		log.Printf("command: %v", err)
+		refuse(http.StatusInternalServerError, "the server could not read who you are")
+		return
+	}
+	actor := cmp.Or(name, nameOf(t.Account, t.User), "unnamed account") + " (" + t.Name + ")"
 	select {
 	case h.running <- struct{}{}:
 		defer func() { <-h.running }()

@@ -17,14 +17,14 @@ export const personText = (p: Person) => p.name + (p.gone ? " (no access)" : "")
 // AssigneeAvatar is who a task is for, where there is no room for the name.
 export function AssigneeAvatar({ row, className }: { row: Row; className?: string }) {
   if (!row.assignee) return null;
-  return <Avatar name={row.assignee.name} label={`Assigned to ${personText(row.assignee)}`} className={cn("size-5 text-[0.5625rem]", row.assignee.gone && "opacity-50", className)} />;
+  return <Avatar name={row.assignee.name} label={`Assigned to ${personText(row.assignee)}`} className={cn("size-5", row.assignee.gone && "opacity-50", className)} />;
 }
 
 export function PersonName({ person }: { person?: Person }) {
   if (!person) return <span className="text-muted-foreground">Unassigned</span>;
   return (
     <span className="flex min-w-0 items-center gap-1.5" title={personText(person)}>
-      <Avatar name={person.name} className={cn("size-5 text-[0.5625rem]", person.gone && "opacity-50")} />
+      <Avatar name={person.name} className={cn("size-5", person.gone && "opacity-50")} />
       <span className="truncate">{person.name}</span>
       {person.gone && <span className="shrink-0 text-xs text-muted-foreground">no access</span>}
     </span>

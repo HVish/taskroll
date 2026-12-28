@@ -248,7 +248,7 @@ func TestMoveToAnotherProject(t *testing.T) {
 	for _, order := range [][]string{{"SHOP", "API", "OPS"}, {"OPS", "API", "SHOP"}} {
 		again := created(t)
 		for _, key := range order {
-			if _, err := again.Import(key, parts[key], "", nil); err != nil {
+			if _, err := again.Import(key, parts[key], "", anyone, nil); err != nil {
 				t.Fatalf("%v: %v", order, err)
 			}
 		}
@@ -466,7 +466,7 @@ func TestArchivedInProjects(t *testing.T) {
 		t.Errorf("%s %v", id, err)
 	}
 	again := created(t)
-	if _, err := again.Import("API", export(t, d, "API"), "", nil); err != nil {
+	if _, err := again.Import("API", export(t, d, "API"), "", anyone, nil); err != nil {
 		t.Fatal(err)
 	}
 	if id, err := mustProject(t, again, "API").CreateEpic("ana", taskroll.NewEpic{Title: "x"}); err != nil || id != "API-5" {

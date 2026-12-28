@@ -390,6 +390,9 @@ func (tr *tracker) addCmd() *cobra.Command {
 			}
 		}
 		if who := assignee(); who != nil {
+			if tr.served == nil {
+				return taskroll.ErrNoAccounts
+			}
 			t.Assignee = *who
 		}
 		it, err := p.AddTask(tr.actor(p.Dir), t)

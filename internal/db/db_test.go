@@ -33,7 +33,7 @@ func created(t *testing.T) *DB {
 func imported(t *testing.T) (*DB, *taskroll.Project, map[string]string) {
 	t.Helper()
 	d := created(t)
-	res, err := d.Import("SHOP", demo, "", nil)
+	res, err := d.Import("SHOP", demo, "", anyone, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestImportNumbers(t *testing.T) {
 	}
 	before := tree(t, src)
 	d := created(t)
-	res, err := d.Import("SHOP", src, "Web shop", nil)
+	res, err := d.Import("SHOP", src, "Web shop", anyone, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestImportNumbers(t *testing.T) {
 			}
 		}
 	}
-	if _, err := d.Import("SHOP", src, "", nil); err == nil {
+	if _, err := d.Import("SHOP", src, "", anyone, nil); err == nil {
 		t.Error("imported over a project")
 	}
 	// An archived id stays spent.
@@ -210,15 +210,15 @@ func TestImportNumbers(t *testing.T) {
 func TestImportThenExportIsTheSame(t *testing.T) {
 	t.Parallel()
 	d := created(t)
-	if _, err := d.Import("SHOP", archivedDemo(t), "", nil); err != nil {
+	if _, err := d.Import("SHOP", archivedDemo(t), "", anyone, nil); err != nil {
 		t.Fatal(err)
 	}
 	out := export(t, d, "SHOP")
 	other := created(t)
-	if _, err := other.Import("API", out, "", nil); err == nil || !strings.Contains(err.Error(), "import it as SHOP") {
+	if _, err := other.Import("API", out, "", anyone, nil); err == nil || !strings.Contains(err.Error(), "import it as SHOP") {
 		t.Errorf("imported under another key: %v", err)
 	}
-	res, err := other.Import("SHOP", out, "", nil)
+	res, err := other.Import("SHOP", out, "", anyone, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,16 +265,16 @@ func TestImportRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := created(t)
-	if _, err := d.Import("SHOP", src, "", nil); err == nil || !strings.Contains(err.Error(), "CAT-004 mentions SHOP-3") {
+	if _, err := d.Import("SHOP", src, "", anyone, nil); err == nil || !strings.Contains(err.Error(), "CAT-004 mentions SHOP-3") {
 		t.Errorf("a word that is a new id: %v", err)
 	}
-	if _, err := d.Import("SAV", src, "", func(Imported) error { return errors.New("no") }); err == nil {
+	if _, err := d.Import("SAV", src, "", anyone, func(Imported) error { return errors.New("no") }); err == nil {
 		t.Error("kept what was refused")
 	}
 	if all, err := d.For("7", anyone).Projects(); err != nil || len(all) != 0 {
 		t.Errorf("a failed import left %d projects %v", len(all), err)
 	}
-	if _, err := d.Import("SAV", src, "", nil); err != nil {
+	if _, err := d.Import("SAV", src, "", anyone, nil); err != nil {
 		t.Errorf("another key: %v", err)
 	}
 }
@@ -296,7 +296,7 @@ func TestImportLeavesNothingBehind(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = d.Close() }()
-	if _, err := d.Import("SHOP", src, "", nil); err == nil || !strings.Contains(err.Error(), "left behind") {
+	if _, err := d.Import("SHOP", src, "", anyone, nil); err == nil || !strings.Contains(err.Error(), "left behind") {
 		t.Errorf("an unknown archive file: %v", err)
 	}
 	if keys, err := d.For("7", anyone).Projects(); err != nil || len(keys) != 0 {

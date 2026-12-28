@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -32,6 +33,18 @@ func people(tx *sql.Tx) ([]person, error) {
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// Name is what an account goes by, "" for one that has not signed in.
+func (d *DB) Name(account string) (name string, err error) {
+	err = d.read(func(tx *sql.Tx) error {
+		err := tx.QueryRow(`SELECT name FROM person WHERE account = ?`, account).Scan(&name)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	return name, err
 }
 
 // SignedIn keeps the name of an account that has signed in, which can be
@@ -181,9 +194,10 @@ type ImportedPerson struct {
 }
 
 // link finds an account for each name that tasks are assigned to. That is the
-// only one with exactly this name. When there is none, or several, the name is
-// kept as somebody without an account, so no one gets the tasks of another.
-func link(tx *sql.Tx, files []*taskroll.File) ([]ImportedPerson, error) {
+// only one with exactly this name, of those that may use the project. When there
+// is none, or several, or the name was made up by a server, it is kept as
+// somebody without an account, so no one gets the tasks of another.
+func link(tx *sql.Tx, files []*taskroll.File, may func(account string) bool) ([]ImportedPerson, error) {
 	all, err := people(tx)
 	if err != nil {
 		return nil, err
@@ -200,10 +214,10 @@ func link(tx *sql.Tx, files []*taskroll.File) ([]ImportedPerson, error) {
 			for _, p := range all {
 				switch {
 				case p.name != name:
-				case p.account != "":
-					ofAccounts = append(ofAccounts, p.id)
-				default:
+				case p.account == "":
 					without = append(without, p.id)
+				case may(p.account) && !taskroll.Unnamed(name):
+					ofAccounts = append(ofAccounts, p.id)
 				}
 			}
 			switch {

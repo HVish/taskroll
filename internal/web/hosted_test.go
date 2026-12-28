@@ -27,6 +27,7 @@ type hostedFixture struct {
 	h    *Hosted
 	url  string
 	data string
+	name string // what the database has for the account
 }
 
 func hosted(t *testing.T) *hostedFixture {
@@ -38,6 +39,7 @@ func hosted(t *testing.T) *hostedFixture {
 	f.url = "http://" + srv.Listener.Addr().String()
 	h, err := NewHosted(HostedConfig{URL: f.url, Issuer: p.URL, ClientID: "taskroll-client", ClientSecret: "s3cret", Accounts: []string{"7"},
 		State: f.data, Projects: func(string) Projects { return local.projects(session{}) }, Check: func() error { return nil }, SignedIn: func(_, name string) (string, error) { return name, nil },
+		Name: func(string) (string, error) { return f.name, nil },
 		Run: func(_, actor string, req CommandRequest) (Ran, error) {
 			return Ran{Output: actor + ": " + strings.Join(req.Args, " "), Write: req.Args[0] != "list"}, nil
 		}})
@@ -267,6 +269,15 @@ func TestHostedTokens(t *testing.T) {
 	if status, body := post(t, http.DefaultClient, command, `{"args":["done","D-001"]}`, bearer); status != 200 || !strings.Contains(body, "robin (laptop): done D-001") {
 		t.Errorf("command: %d %s", status, body)
 	}
+	// Whoever it belongs to goes by the name of now, and never by what an older
+	// release kept with the token: an address, or the provider's id.
+	for _, c := range []struct{ kept, now, want string }{{"robin", "alex", "alex"}, {"kim@example.com", "Kim", "Kim"}, {"kim@example.com", "", "unnamed account"}, {"7", "", "unnamed account"}, {"account 3", "", "unnamed account"}} {
+		f.h.tokens.all[0].User, f.name = c.kept, c.now
+		if status, body := post(t, http.DefaultClient, command, `{"args":["list"]}`, bearer); status != 200 || !strings.Contains(body, `"`+c.want+` (laptop): list`) {
+			t.Errorf("%+v: %d %s", c, status, body)
+		}
+	}
+	f.name = ""
 	// A token runs commands and nothing else, and a session never does.
 	if status, _ := post(t, http.DefaultClient, f.url+"/api/tokens", `{"name":"more"}`, bearer); status != http.StatusUnauthorized {
 		t.Errorf("a token made a token: %d", status)

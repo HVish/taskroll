@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/hvish/taskroll"
 )
@@ -250,8 +251,7 @@ func TestPeopleOfAHiddenProject(t *testing.T) {
 	}
 }
 
-// The choice is checked by the transaction that saves it, so one who is taken
-// off the list while others write is never given a task after that.
+// One who is taken off the list while others write is given no task after that.
 func TestAssignAmongOtherWrites(t *testing.T) {
 	t.Parallel()
 	d, _ := two(t)
@@ -311,7 +311,7 @@ func TestAssigneesInAnExport(t *testing.T) {
 	names := map[string]string{"x-1": "ROBIN", "x-2": "kim", "x-3": "twin", "x-4": "twin"}
 	back := created(t)
 	may := signIn(t, back, names)
-	res, err := back.Import("SHOP", dir, "", nil)
+	res, err := back.Import("SHOP", dir, "", may, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,19 +343,72 @@ func TestAssigneesInAnExport(t *testing.T) {
 
 	// On a server that knows nobody everything is kept, and goes out again.
 	empty := created(t)
-	if _, err := empty.Import("SHOP", dir, "", nil); err != nil {
+	if _, err := empty.Import("SHOP", dir, "", anyone, nil); err != nil {
 		t.Fatal(err)
 	}
 	sameTrees(t, files, tree(t, export(t, empty, "SHOP")))
 	if _, err := empty.Board("", anyone).DeleteProject("SHOP", "SHOP"); err != nil {
 		t.Fatal(err)
 	}
-	if again, err := empty.Import("SHOP", dir, "", nil); err != nil || len(again.People) != 3 {
+	if again, err := empty.Import("SHOP", dir, "", anyone, nil); err != nil || len(again.People) != 3 {
 		t.Errorf("%+v %v", again.People, err)
 	}
 	var n int
 	if err := empty.sql.QueryRow(`SELECT count(*) FROM person`).Scan(&n); err != nil || n != 3 {
 		t.Errorf("%d people, %v", n, err)
+	}
+}
+
+// An import gives nothing to one off the list, nor to an account that only has
+// the same number as one without a name elsewhere.
+func TestImportGivesToTheListed(t *testing.T) {
+	t.Parallel()
+	d, _ := two(t)
+	v := d.For("sub-a", signIn(t, d, map[string]string{"sub-a": "robin", "sub-b": ""}))
+	mustAssign(t, v, "SHOP-2", "me", "robin")
+	mustAssign(t, v, "SHOP-3", "account 2", "account 2")
+	dir := export(t, d, "SHOP")
+	for name, c := range map[string]struct {
+		listed []string
+		want   []ImportedPerson
+	}{
+		"all listed":       {[]string{"x-1", "x-2", "x-3"}, []ImportedPerson{{"robin", 1, false}, {"account 2", 1, false}}},
+		"one is off":       {[]string{"x-1", "x-2"}, []ImportedPerson{{"robin", 1, true}, {"account 2", 1, false}}},
+		"both are off":     {[]string{"x-2"}, []ImportedPerson{{"robin", 1, false}, {"account 2", 1, false}}},
+		"nobody is listed": {nil, []ImportedPerson{{"robin", 1, false}, {"account 2", 1, false}}},
+	} {
+		back := created(t)
+		signIn(t, back, map[string]string{"x-1": "robin", "x-2": "", "x-3": "robin"})
+		may := func(account, _ string) bool { return slices.Contains(c.listed, account) }
+		res, err := back.Import("SHOP", dir, "", may, nil)
+		if err != nil || !slices.Equal(res.People, c.want) {
+			t.Errorf("%s: %+v %v", name, res.People, err)
+		}
+		sound(t, back)
+	}
+}
+
+// The archive is a line of text per task, and an export has it.
+func TestArchivedAssignee(t *testing.T) {
+	t.Parallel()
+	d, _ := two(t)
+	v := d.For("sub-a", signIn(t, d, map[string]string{"sub-a": "robin"}))
+	mustAssign(t, v, "API-2", "me", "robin")
+	p := mustProject(t, d, "API")
+	for _, id := range []string{"API-2", "API-3"} {
+		if _, err := p.Store("ana").SetStatus(id, "done", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if res, err := p.Archive("v1", time.Now()); err != nil || res.Epics != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	var all strings.Builder
+	for _, text := range tree(t, export(t, d, "API")) {
+		all.WriteString(text)
+	}
+	if !strings.Contains(all.String(), "Assignee: robin") {
+		t.Error("the export does not say whose the archived task was")
 	}
 }
 
