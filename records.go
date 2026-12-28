@@ -18,6 +18,9 @@ type Records interface {
 	// Write runs fn and saves the change it returns, all of it or, on any
 	// error, none. No other write runs in between.
 	Write(fn func(w *Writing) (Change, error)) error
+	// Reorder is Project.Reorder, whose place names one thing. A write leaves
+	// the order as it is, and puts what is new last.
+	Reorder(id string, to Place) error
 }
 
 // Writing is what a change has to work with while nothing else writes.
@@ -80,8 +83,8 @@ func (p *Project) files() ([]*File, error) {
 // keyed reports whether the project's ids are its key and a number.
 func (p *Project) keyed() bool { return p.Settings.Key != "" }
 
-// SortFiles puts files in the order Load returns them: the epics by number,
-// then the collections by name.
+// SortFiles puts files in the order Load returns them: the epics as they are
+// sorted, or else by number, then the collections by name.
 func SortFiles(files []*File) {
 	slices.SortStableFunc(files, compareFiles)
 }

@@ -49,6 +49,13 @@ const appID = 0x7461736b // "task"
 // that went with it: they keep their file and position, and with them their
 // place, and item.deletion says they are not there. An issued id with no item
 // is that of one that was deleted for good, with its project.
+//
+// Version 3 keeps the order that people sort in. rank is a key of the order
+// package: a file's among the epics of the project, an item's among the items
+// of its file. An epic's own item has none, which puts it first in its file,
+// and neither has a file of a collection. What is in the trash keeps its rank,
+// and with it its place. The ranks it begins with are the order there was: the
+// position of an item, which goes, and the number of an epic.
 var migrations = []string{`
 CREATE TABLE project (
 	id       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -110,6 +117,21 @@ INSERT INTO issued_2 (key, item) SELECT key, item FROM issued;
 DROP TABLE issued;
 ALTER TABLE issued_2 RENAME TO issued;
 CREATE INDEX issued_item ON issued (item);
+`, `
+ALTER TABLE file ADD COLUMN rank TEXT NOT NULL DEFAULT '';
+ALTER TABLE item ADD COLUMN rank TEXT NOT NULL DEFAULT '';
+UPDATE file SET rank = printf('%09d', 500000000 + sorted.n) FROM (
+	SELECT file.id, row_number() OVER (PARTITION BY file.project ORDER BY CAST(substr(item.key, instr(item.key, '-') + 1) AS INTEGER)) - 1 AS n
+	FROM file JOIN item ON item.file = file.id WHERE item.record ->> '$.type' = 'epic'
+) AS sorted WHERE sorted.id = file.id;
+UPDATE item SET rank = printf('%09d', 500000000 + sorted.n) FROM (
+	SELECT id, row_number() OVER (PARTITION BY file ORDER BY position, id) - 1 AS n
+	FROM item WHERE file IS NOT NULL AND record ->> '$.type' <> 'epic'
+) AS sorted WHERE sorted.id = item.id;
+DROP INDEX item_file;
+ALTER TABLE item DROP COLUMN position;
+CREATE UNIQUE INDEX item_file ON item (file, rank);
+CREATE UNIQUE INDEX file_rank ON file (project, rank) WHERE rank <> '';
 `}
 
 // DB is an open database. What it holds is read and changed through a View,
@@ -304,9 +326,10 @@ func nextID(tx *sql.Tx, p project) (string, error) {
 // stored is what the database holds of a project's items, by key, for a
 // write to compare with.
 type stored struct {
-	id, file, position int64
-	open               bool
-	record             string
+	id, file int64
+	rank     string
+	open     bool
+	record   string
 }
 
 // contents is one project's files, and what a write to them compares with.
@@ -315,27 +338,26 @@ type contents struct {
 	items map[string]stored
 	names map[string]int64 // the files' rows
 	epics map[int64]string // the epic of each of those
-	trash map[int64]int64  // the first position in each past those the trash keeps
 }
 
 func (d *DB) load(tx *sql.Tx, p project) (*contents, error) {
-	rows, err := tx.Query(`SELECT file.id, file.name, item.id, item.position, item.key, item.open, item.record
+	rows, err := tx.Query(`SELECT file.id, file.name, item.id, item.rank, item.key, item.open, item.record
 		FROM file LEFT JOIN item ON item.file = file.id AND item.deletion IS NULL
-		WHERE file.project = ? ORDER BY file.id, item.position`, p.id)
+		WHERE file.project = ? ORDER BY file.rank = '', file.rank, file.name, item.rank`, p.id)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	c := &contents{items: map[string]stored{}, names: map[string]int64{}, epics: map[int64]string{}, trash: map[int64]int64{}}
+	c := &contents{items: map[string]stored{}, names: map[string]int64{}, epics: map[int64]string{}}
 	var names []string
 	lines := map[string][]stored{}
 	for rows.Next() {
 		var file int64
 		var name string
-		var id, position sql.NullInt64
-		var key, record sql.NullString
+		var id sql.NullInt64
+		var rank, key, record sql.NullString
 		var open sql.NullBool
-		if err := rows.Scan(&file, &name, &id, &position, &key, &open, &record); err != nil {
+		if err := rows.Scan(&file, &name, &id, &rank, &key, &open, &record); err != nil {
 			return nil, err
 		}
 		if _, ok := c.names[name]; !ok {
@@ -343,7 +365,7 @@ func (d *DB) load(tx *sql.Tx, p project) (*contents, error) {
 			names = append(names, name)
 		}
 		if id.Valid {
-			s := stored{id.Int64, file, position.Int64, open.Bool, record.String}
+			s := stored{id.Int64, file, rank.String, open.Bool, record.String}
 			c.items[key.String] = s
 			lines[name] = append(lines[name], s)
 		}
@@ -351,7 +373,7 @@ func (d *DB) load(tx *sql.Tx, p project) (*contents, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	gone, err := c.readTrash(tx, p)
+	gone, err := trashedEpics(tx, p)
 	if err != nil {
 		return nil, err
 	}
@@ -366,26 +388,24 @@ func (d *DB) load(tx *sql.Tx, p project) (*contents, error) {
 		c.files = append(c.files, f)
 		c.epics[c.names[name]] = f.Epic.ID
 	}
-	taskroll.SortFiles(c.files)
 	return c, nil
 }
 
-// readTrash finds what the trash keeps of each file, and which files' epics are
-// in it, and with them all they hold.
-func (c *contents) readTrash(tx *sql.Tx, p project) (gone map[int64]bool, err error) {
-	rows, err := tx.Query(`SELECT file, max(position) + 1, max(record ->> '$.type' = 'epic') FROM item WHERE deletion IS NOT NULL AND project = ? GROUP BY file`, p.id)
+// trashedEpics finds the files whose epic is in the trash, and with it all
+// they hold.
+func trashedEpics(tx *sql.Tx, p project) (gone map[int64]bool, err error) {
+	rows, err := tx.Query(`SELECT DISTINCT file FROM item WHERE deletion IS NOT NULL AND project = ? AND record ->> '$.type' = 'epic'`, p.id)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	gone = map[int64]bool{}
 	for rows.Next() {
-		var file, after int64
-		var epic bool
-		if err := rows.Scan(&file, &after, &epic); err != nil {
+		var file int64
+		if err := rows.Scan(&file); err != nil {
 			return nil, err
 		}
-		c.trash[file], gone[file] = after, epic
+		gone[file] = true
 	}
 	return gone, rows.Err()
 }
@@ -431,14 +451,22 @@ func encode(it taskroll.Item) (string, error) {
 }
 
 // save writes a change to what have holds. Only rows that differ are written,
-// and an item keeps its row wherever it moves.
+// and an item keeps its row wherever it moves. The order stays as it is: what
+// is new in a file, and a new epic, go last.
 func (d *DB) save(tx *sql.Tx, p project, c taskroll.Change, have *contents) error {
 	changed, kept := map[int64]bool{}, map[string]bool{}
 	for _, f := range c.Files {
 		name := path.Base(filepath.ToSlash(f.Path))
 		file, ok := have.names[name]
 		if !ok {
-			res, err := tx.Exec(`INSERT INTO file (project, name) VALUES (?, ?)`, p.id, name)
+			rank := ""
+			if f.IsEpic() {
+				var err error
+				if rank, err = epicsOf(p).last(tx); err != nil {
+					return err
+				}
+			}
+			res, err := tx.Exec(`INSERT INTO file (project, name, rank) VALUES (?, ?, ?)`, p.id, name, rank)
 			if err != nil {
 				return err
 			}
@@ -448,7 +476,7 @@ func (d *DB) save(tx *sql.Tx, p project, c taskroll.Change, have *contents) erro
 			have.names[name] = file
 		}
 		changed[file] = true
-		last := int64(-1)
+		last, end := "", "" // the rank of the item before, and of a new one
 		for _, it := range f.Records() {
 			if err := it.Validate(); err != nil {
 				return err
@@ -465,24 +493,32 @@ func (d *DB) save(tx *sql.Tx, p project, c taskroll.Change, have *contents) erro
 				return err
 			}
 			was, ok := have.items[it.ID]
-			now := stored{id: was.id, file: file, position: last + 1, open: it.Open(), record: record}
-			if !ok || was.file != file { // what the trash keeps a place for comes before it
-				now.position = max(last+1, have.trash[file])
+			now := stored{id: was.id, file: file, rank: was.rank, open: it.Open(), record: record}
+			switch {
+			case it.Type == taskroll.TypeEpic:
+				now.rank, now.open = "", f.EpicOpen()
+			case ok && was.file == file:
+				if now.rank <= last {
+					return fmt.Errorf("the change sorts %s, which only Reorder does; nothing was saved", it.ID)
+				}
+			default:
+				if end == "" {
+					end, err = itemsOf(file).last(tx)
+				} else {
+					end, err = following(end)
+				}
+				if err != nil {
+					return err
+				}
+				now.rank = end
 			}
-			if it.Type == taskroll.TypeEpic {
-				now.open = f.EpicOpen()
-			}
-			// Positions only have to rise, so taking one out moves none.
-			if ok && was.file == file && was.position > last {
-				now.position = was.position
-			}
-			last = now.position
+			last = now.rank
 			if !ok {
 				if now.id, err = addItem(tx, p, it.ID, now); err != nil {
 					return err
 				}
 			} else if was != now {
-				if _, err := tx.Exec(`UPDATE item SET file = ?, position = ?, open = ?, record = ? WHERE id = ?`, now.file, now.position, now.open, now.record, now.id); err != nil {
+				if _, err := tx.Exec(`UPDATE item SET file = ?, rank = ?, open = ?, record = ? WHERE id = ?`, now.file, now.rank, now.open, now.record, now.id); err != nil {
 					return err
 				}
 			}
@@ -524,7 +560,7 @@ func (d *DB) save(tx *sql.Tx, p project, c taskroll.Change, have *contents) erro
 // addItem adds an item and spends its id. One with no file is archived.
 func addItem(tx *sql.Tx, p project, id string, s stored) (int64, error) {
 	file, record := sql.NullInt64{Int64: s.file, Valid: s.file != 0}, sql.NullString{String: s.record, Valid: s.record != ""}
-	res, err := tx.Exec(`INSERT INTO item (project, file, position, key, open, record) VALUES (?, ?, ?, ?, ?, ?)`, p.id, file, s.position, id, s.open, record)
+	res, err := tx.Exec(`INSERT INTO item (project, file, rank, key, open, record) VALUES (?, ?, ?, ?, ?, ?)`, p.id, file, s.rank, id, s.open, record)
 	if err != nil {
 		return 0, err
 	}

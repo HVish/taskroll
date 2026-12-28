@@ -35,14 +35,22 @@ func restore(t *testing.T, v *View, id string) Deleted {
 	return back
 }
 
-// dump is every row of the tables of version 1, in the columns it had.
+// dump is every row of the tables of version 1, in the columns it had, but
+// for a position its place in the file, and what is in the trash.
 func dump(t *testing.T, s *sql.DB) string {
 	t.Helper()
 	var b strings.Builder
+	order, trash, deletions := "position", "''", `SELECT 'deletion', '', '', '', '' WHERE 0`
+	if version(t, s) > 1 {
+		trash, deletions = "ifnull(deletion, '')", `SELECT 'deletion', id, item, at, by FROM deletion ORDER BY id`
+	}
+	if version(t, s) > 2 {
+		order = "rank"
+	}
 	for _, q := range []string{
 		`SELECT 'project', id, key, next, settings FROM project ORDER BY id`, `SELECT 'file', id, project, name, '' FROM file ORDER BY id`,
-		`SELECT 'item', id, project || ' ' || ifnull(file, '-') || ' ' || position || ' ' || open, key, record FROM item ORDER BY id`,
-		`SELECT 'issued', key, item, '', '' FROM issued ORDER BY key`, `SELECT 'ref', item, key, depends, '' FROM ref ORDER BY item, key, depends`,
+		`SELECT 'item', id, project || ' ' || ifnull(file || ' ' || row_number() OVER (PARTITION BY file ORDER BY ` + order + `), '-') || ' ' || open || ' ' || ` + trash + `, key, record FROM item ORDER BY id`,
+		deletions, `SELECT 'issued', key, item, '', '' FROM issued ORDER BY key`, `SELECT 'ref', item, key, depends, '' FROM ref ORDER BY item, key, depends`,
 		`SELECT 'archive', id, project, name, line FROM archive ORDER BY id`, `SELECT 'last', name, seq, '', '' FROM sqlite_sequence WHERE name <> 'deletion' ORDER BY name`,
 	} {
 		rows, err := s.Query(q)
@@ -63,6 +71,14 @@ func dump(t *testing.T, s *sql.DB) string {
 	return b.String()
 }
 
+func version(t *testing.T, s *sql.DB) (v int) {
+	t.Helper()
+	if err := s.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
 // sound checks what the database itself can, and that every id leads
 // somewhere it may.
 func sound(t *testing.T, d *DB) {
@@ -80,11 +96,12 @@ func sound(t *testing.T, d *DB) {
 	}
 }
 
-// oldCopy is a copy of the database in testdata/v1, which the release before
-// the trash made, with projects of the names there and what it exported them as.
-func oldCopy(t *testing.T) string {
+// oldCopy is a copy of a database in testdata, which the code of that version
+// made, with projects of the names there and what it exported them as: v1 is
+// from before the trash, and v2, with some in it, from before the sorting.
+func oldCopy(t *testing.T, version string) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "v1", FileName))
+	raw, err := os.ReadFile(filepath.Join("testdata", version, FileName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,10 +122,16 @@ func rawOpen(t *testing.T, dir string) *sql.DB {
 	return s
 }
 
-// A database of the first version, made by the code that wrote it, comes over
+// A database of an earlier version, made by the code that wrote it, comes over
 // whole.
 func TestMigrationLosesNothing(t *testing.T) {
-	dir := oldCopy(t)
+	for _, from := range []string{"v1", "v2"} {
+		t.Run(from, func(t *testing.T) { migrationLosesNothing(t, from) })
+	}
+}
+
+func migrationLosesNothing(t *testing.T, from string) {
+	dir := oldCopy(t, from)
 	before := dump(t, rawOpen(t, dir))
 	if strings.Count(before, "\n") < 100 {
 		t.Fatalf("too little to test with:\n%s", before)
@@ -123,7 +146,7 @@ func TestMigrationLosesNothing(t *testing.T) {
 	}
 	sound(t, d)
 	for _, key := range []string{"SHOP", "API", "OPS"} {
-		sameTrees(t, tree(t, filepath.Join("testdata", "v1", key)), tree(t, export(t, d, key)))
+		sameTrees(t, tree(t, filepath.Join("testdata", from, key)), tree(t, export(t, d, key)))
 	}
 	v := d.For("7", anyone)
 	if it, x := item(t, v, "SHOP-29"); it.ID != "OPS-3" || !slices.Equal(x.Former(it.ID), []string{"API-5", "SHOP-29"}) {
@@ -137,7 +160,13 @@ func TestMigrationLosesNothing(t *testing.T) {
 }
 
 func TestMigrationIsAllOrNothing(t *testing.T) {
-	dir := oldCopy(t)
+	for i, from := range []string{"v1", "v2"} {
+		t.Run(from, func(t *testing.T) { migrationIsAllOrNothing(t, from, i+1) })
+	}
+}
+
+func migrationIsAllOrNothing(t *testing.T, from string, had int) {
+	dir := oldCopy(t, from)
 	was := migrations
 	migrations = append(slices.Clone(migrations), `DELETE FROM archive; SELECT no_such_column`)
 	defer func() { migrations = was }()
@@ -147,9 +176,8 @@ func TestMigrationIsAllOrNothing(t *testing.T) {
 		_ = d.Close()
 		t.Fatal("a migration that fails was let through")
 	}
-	var version int
-	if err := s.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 1 || dump(t, s) != before {
-		t.Errorf("version %d %v, or its rows, changed", version, err)
+	if version(t, s) != had || dump(t, s) != before {
+		t.Errorf("version %d, or its rows, changed", version(t, s))
 	}
 }
 

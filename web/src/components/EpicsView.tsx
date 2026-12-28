@@ -10,18 +10,21 @@ import { ItemState, SizeBadge } from "./ItemBadges";
 import { Markdown } from "./Markdown";
 import { Progress, share } from "./Progress";
 import { ProjectTag } from "./ProjectHeader";
+import { DropLine, SortHandle, SortSaid, useSorting } from "./Sorting";
 import { StatusLozenge, TypeIcon } from "./StatusIcon";
 
 // The columns of the tree: name, status, state, size or progress.
 const GRID = "grid items-center gap-3 px-3 sm:grid-cols-[minmax(0,1fr)_16rem_4.5rem]";
 
-function EpicRow({ epic: e, projects, items, open, onToggle, onOpen, go, hosted }: { epic: Epic; hosted: boolean; projects?: Project[]; items: Row[] | null; open: boolean; onToggle: () => void; onOpen: (id: string) => void; go: Go }) {
+function EpicRow({ epic: e, projects, items, open, onToggle, onOpen, go, hosted, sorting }: { sorting?: ReturnType<typeof useSorting>; epic: Epic; hosted: boolean; projects?: Project[]; items: Row[] | null; open: boolean; onToggle: () => void; onOpen: (id: string) => void; go: Go }) {
   const total = e.done + e.open;
   const board = epicBoard(hosted ? (e.project ?? "") : "", e.id);
   return (
-    <li className="group border-b last:border-b-0">
+    <li data-sort={e.id} className={cn("group group/row relative border-b last:border-b-0", sorting?.drag?.id === e.id && "opacity-50")}>
+      {sorting && <DropLine id={e.id} sorting={sorting} />}
       <div className={cn(GRID, "relative min-h-12 py-2 hover:bg-accent/60")}>
         <div className="flex min-w-0 items-center gap-2">
+          {sorting && <SortHandle id={e.id} sorting={sorting} className="relative -ml-2 shrink-0" />}
           {/* The button covers the row; the links are above it. */}
           <button
             type="button"
@@ -106,23 +109,31 @@ export function NoEpics({ onCreate }: { onCreate: () => void }) {
 }
 
 // EpicsView is the epics as a tree: each opens to its tasks.
-export function EpicsView({ project, projects, hosted, version, go, onNewEpic, onOpen, onError }: { project: string; projects?: Project[]; hosted: boolean; version: number; go: Go; onNewEpic: () => void; onOpen: (id: string) => void; onError: (msg: string) => void }) {
+export function EpicsView({ project, projects, hosted, sortable, version, go, onNewEpic, onOpen, onSorted, onError }: { project: string; projects?: Project[]; hosted: boolean; sortable: boolean; version: number; go: Go; onNewEpic: () => void; onOpen: (id: string) => void; onSorted: () => void; onError: (msg: string) => void }) {
   const [epics, setEpics] = useState<Epic[] | null>(null);
   const [rows, setRows] = useState<Row[] | null>(null);
   const [open, setOpen] = useState<Set<string>>(new Set());
+  const sorting = useSorting({
+    ids: (epics ?? []).map((e) => e.id),
+    lane: (id) => epics?.find((e) => e.id === id)?.project ?? "", // each project has an order of its own
+    apply: (ids) => setEpics((was) => was && ids.flatMap((id) => was.find((e) => e.id === id) ?? [])),
+    onSettled: onSorted,
+    onError,
+  });
+  const { pending } = sorting;
   useEffect(() => {
     let live = true;
     Promise.all([api.epics(project), api.items(project, { ...NO_FILTERS, all: true })])
       .then(([e, r]) => {
         if (!live) return;
-        setEpics(e);
+        if (!pending.current) setEpics(e); // else it may be from before the move
         setRows(r.filter((x) => x.status !== "dropped"));
       })
       .catch((e: Error) => live && onError(e.message));
     return () => {
       live = false;
     };
-  }, [project, version, onError]);
+  }, [project, version, onError, pending]);
 
   if (!epics) return <Skeleton className="h-64 rounded-2xl" />;
   if (epics.length === 0) {
@@ -162,16 +173,17 @@ export function EpicsView({ project, projects, hosted, version, go, onNewEpic, o
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="rounded-2xl border bg-card">
           <div className={cn(GRID, "border-b py-2 text-xs font-medium text-muted-foreground max-sm:hidden")}>
-            <span className="pl-6">Epic</span>
+            <span className={sortable ? "pl-9" : "pl-6"}>Epic</span>
             <span>Progress</span>
             <span className="text-right">Done</span>
           </div>
-          <ul>
+          <ul data-sorting>
             {epics.map((e) => (
-              <EpicRow key={e.id} epic={e} projects={projects} hosted={hosted} items={rows && rows.filter((r) => r.epic === e.id)} open={open.has(e.id)} onToggle={() => toggle(e.id)} onOpen={onOpen} go={go} />
+              <EpicRow key={e.id} epic={e} projects={projects} hosted={hosted} sorting={sortable ? sorting : undefined} items={rows && rows.filter((r) => r.epic === e.id)} open={open.has(e.id)} onToggle={() => toggle(e.id)} onOpen={onOpen} go={go} />
             ))}
           </ul>
         </div>
+        <SortSaid sorting={sorting} />
       </div>
     </>
   );

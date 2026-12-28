@@ -10,6 +10,7 @@
     "id": { "type": "string", "description": "Version 2: KEY-N for every record, epics included. Version 1: PREFIX-NNN for numbered items; a lower-case slug for items that are deliberately unnumbered; epic-N-slug for epics, matching the file name.", "pattern": "^([A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,14}|[A-Za-z]+-[0-9]{3}(\\.[0-9]+)?|[a-z0-9]+(-[a-z0-9]+)*)$" },
     "type": { "enum": ["epic", "task", "bug", "debt", "opportunity", "watch"] },
     "schema": { "type": "integer", "minimum": 1, "maximum": 2, "description": "Epic records only: the schema version the file is written in." },
+    "order": { "type": "string", "pattern": "^[0-9]{9}([0-9]{0,54}[1-9])?$", "description": "Version 2, epic records only: the epic's place among the epics, once they have been sorted. Compared as text; one without it comes after those that have it, by number. Tasks are in the order of their lines." },
     "status": { "enum": ["todo", "in_progress", "in_review", "done", "dropped"], "description": "Required on every non-epic record." },
     "title": { "type": "string", "minLength": 1, "pattern": "^[^\\n\\r]*$" },
     "size": { "type": "string", "pattern": "^[A-Z0-9]{1,4}$", "description": "One of the sizes in the tracker's settings (taskroll.json); S, M and L by default." },

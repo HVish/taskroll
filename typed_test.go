@@ -16,7 +16,7 @@ import (
 // it.
 func TestMapText(t *testing.T) {
 	values := []string{ // each has a shape of its own, which no id in words has
-		"ID", "Type", "Status", "Size", "Labels", "Component", "Done", "CreatedAt", "CreatedBy", "ClosedAt", "ClosedBy", "Archived", "ArchivedFile",
+		"ID", "Type", "Status", "Size", "Labels", "Component", "Order", "Done", "CreatedAt", "CreatedBy", "ClosedAt", "ClosedBy", "Archived", "ArchivedFile",
 		"Comments.Date", "Comments.Author",
 	}
 	places := map[string]string{} // the word put into each place

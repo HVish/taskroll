@@ -122,7 +122,7 @@ func (p *Project) URL(x *Index, it Item) string {
 }
 
 // LiveEpics are the epics that are not tombstones, in the order views list
-// them: by file name, or by number where that is all of the name.
+// them: by file name, or as they are sorted where a number is all of the name.
 func (s *Snapshot) LiveEpics() []*File {
 	var out []*File
 	for _, f := range s.Files {
@@ -130,17 +130,17 @@ func (s *Snapshot) LiveEpics() []*File {
 			out = append(out, f)
 		}
 	}
+	if s.Settings.Key != "" {
+		return out
+	}
 	sort.SliceStable(out, func(i, j int) bool {
-		if s.Settings.Key != "" {
-			return out[i].Number() < out[j].Number()
-		}
 		return EpicFileName(out[i]) < EpicFileName(out[j])
 	})
 	return out
 }
 
 // Entries returns one collection's records that have files (every status
-// but dropped), in file-name order, or by number as LiveEpics does.
+// but dropped), in file-name order, or by number where that is all of the name.
 func (s *Snapshot) Entries(c CollectionSpec) []Item {
 	var out []Item
 	for _, f := range s.Files {

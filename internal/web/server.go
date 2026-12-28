@@ -277,6 +277,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/epics", s.newEpic)
 	mux.HandleFunc("POST /api/items/{id}/status", s.setStatus)
 	mux.HandleFunc("POST /api/items/{id}/edit", s.edit)
+	mux.HandleFunc("POST /api/items/{id}/reorder", s.reorder)
 	mux.HandleFunc("POST /api/items/{id}/comments", s.comment)
 	mux.HandleFunc("POST /api/tasks", s.addTask)
 }
@@ -909,6 +910,33 @@ func (s *Server) setStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		return store.SetStatus(id, req.Status, req.On)
 	}, "status", id, req.Status, "--on="+req.On)
+}
+
+// reorder puts an item in another place in the order, beside neighbours it
+// names by id.
+func (s *Server) reorder(w http.ResponseWriter, r *http.Request) {
+	var to struct {
+		First  bool   `json:"first,omitempty"`
+		Last   bool   `json:"last,omitempty"`
+		Before string `json:"before,omitempty"`
+		After  string `json:"after,omitempty"`
+	}
+	if err := decode(r, &to); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	args := []string{"reorder", r.PathValue("id")}
+	for _, a := range []struct {
+		flag  string
+		given bool
+	}{{"--first", to.First}, {"--last", to.Last}, {"--after=" + to.After, to.After != ""}, {"--before=" + to.Before, to.Before != ""}} {
+		if a.given {
+			args = append(args, a.flag)
+		}
+	}
+	s.change(w, r, func(p *taskroll.Project, id string) (taskroll.Item, error) {
+		return taskroll.Item{ID: id}, p.Reorder(id, taskroll.Place(to))
+	}, args...)
 }
 
 func (s *Server) comment(w http.ResponseWriter, r *http.Request) {

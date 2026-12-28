@@ -167,6 +167,10 @@
     user-select: none;
     transition: none !important;
   }
+  html[data-sorting] * {
+    cursor: grabbing !important;
+    user-select: none;
+  }
 }
 
 /* Rendered markdown (components/Markdown.tsx). */

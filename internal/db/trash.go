@@ -193,7 +193,7 @@ func (v *View) Trash(key string) (out []Deleted, err error) {
 }
 
 // trash is what was deleted in some projects, or only the row item. An epic is
-// the first in its file.
+// the item without a rank in its file.
 func (s *scope) trash(in []project, item int64) ([]Deleted, error) {
 	keys := map[int64]string{}
 	for _, p := range in {
@@ -202,7 +202,7 @@ func (s *scope) trash(in []project, item int64) ([]Deleted, error) {
 	rows, err := s.tx.Query(`SELECT item.project, item.key, item.record ->> '$.type', item.record ->> '$.title', deletion.at, deletion.by,
 			(SELECT count(*) FROM item too WHERE too.deletion = deletion.id) - 1, ifnull(epic.key, ''), epic.deletion IS NOT NULL
 		FROM deletion JOIN item ON item.id = deletion.item
-		LEFT JOIN item epic ON epic.file = item.file AND epic.position = 0 AND epic.id <> item.id AND epic.record ->> '$.type' = 'epic'
+		LEFT JOIN item epic ON epic.file = item.file AND epic.rank = '' AND epic.id <> item.id
 		WHERE ?1 IN (0, item.id) ORDER BY deletion.id DESC`, item)
 	if err != nil {
 		return nil, err

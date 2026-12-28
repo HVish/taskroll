@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hvish/taskroll/internal/order"
 )
 
 // SchemaVersion is written into every epic record. A reader that meets a
@@ -57,6 +59,10 @@ type Item struct {
 	ID     string `json:"id"`
 	Type   string `json:"type"`
 	Schema int    `json:"schema,omitempty"` // epic records only
+	// Order is an epic's place among the epics, once they have been sorted:
+	// a key that compares as text. Tasks are in the order of their lines.
+	// Record schema 2.
+	Order  string `json:"order,omitempty"`
 	Status string `json:"status,omitempty"`
 	Title  string `json:"title"`
 
@@ -171,6 +177,9 @@ func (it Item) validate(schema int) error {
 		case !labelShape.MatchString(it.Component):
 			return fail("component %q is not lower-case words joined by hyphens", it.Component)
 		}
+	}
+	if it.Order != "" && (it.Type != TypeEpic || it.Schema != KeyedSchema || !order.Valid(it.Order)) {
+		return fail("order %q is not a place among the epics of a tracker of format %s", it.Order, KeyedFormat)
 	}
 	if it.Type == TypeEpic {
 		if it.Schema == KeyedSchema {

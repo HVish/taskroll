@@ -9,6 +9,7 @@ import { STATUS_NAMES } from "@/lib/status";
 import { cn } from "@/lib/utils";
 import { ComponentTag, ItemState, SizeBadge } from "./ItemBadges";
 import { Progress, share } from "./Progress";
+import { DropLine, SortHandle, SortSaid, useSorting } from "./Sorting";
 import { StatusLozenge, TypeIcon } from "./StatusIcon";
 
 interface Props {
@@ -18,6 +19,7 @@ interface Props {
   onOpen: (id: string) => void;
   onCreate: (title: string) => void; // in the whole form
   onChanged: (msg: string) => void;
+  onSorted: () => void;
   onError: (msg: string) => void;
 }
 
@@ -57,7 +59,7 @@ function StatusMenu({ row, statuses, onMove }: { row: Row; statuses: Status[]; o
 // ChildItems is what belongs to an epic: how far it is, each item, and a line
 // to add one. The list scrolls by itself, so hundreds of items leave the
 // comments below them in reach.
-export function ChildItems({ epic, meta, setEpic, onOpen, onCreate, onChanged, onError }: Props) {
+export function ChildItems({ epic, meta, setEpic, onOpen, onCreate, onChanged, onSorted, onError }: Props) {
   const [title, setTitle] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -72,6 +74,13 @@ export function ChildItems({ epic, meta, setEpic, onOpen, onCreate, onChanged, o
   const parts = items.some((r) => r.component); // else the titles have the room
   const keyed = meta.hosted || !!meta.project;
   const series = meta.series[epic.id]?.[0];
+
+  const sorting = useSorting({
+    ids: items.map((r) => r.id),
+    apply: (ids) => setEpic({ ...epic, children: ids.flatMap((id) => items.find((r) => r.id === id) ?? []) }),
+    onSettled: onSorted,
+    onError,
+  });
 
   const put = (r: Row) => setEpic({ ...epic, children: items.map((x) => (x.id === r.id ? r : x)) });
   const move = async (row: Row, status: Status) => {
@@ -118,15 +127,19 @@ export function ChildItems({ epic, meta, setEpic, onOpen, onCreate, onChanged, o
         {items.length === 0 ? (
           <p className="px-3 py-5 text-center text-sm text-muted-foreground">Nothing belongs to this epic yet</p>
         ) : (
-          <ul ref={list} className="max-h-[min(22rem,60dvh)] overflow-y-auto rounded-t-2xl">
+          <ul ref={list} data-sorting className="max-h-[min(22rem,60dvh)] overflow-y-auto rounded-t-2xl">
             {items.map((row) => (
               <li
                 key={row.id}
+                data-sort={row.id}
                 className={cn(
-                  "relative grid min-h-10 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 border-b border-border/60 px-3 py-1.5 text-sm last:border-b-0 hover:bg-accent/60",
+                  "group/row relative grid min-h-10 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 border-b border-border/60 py-1.5 pr-3 pl-6 text-sm last:border-b-0 hover:bg-accent/60",
                   parts ? "@xl:grid-cols-[minmax(0,1fr)_minmax(0,5rem)_auto_4rem_6.5rem]" : "@xl:grid-cols-[minmax(0,1fr)_auto_4rem_6.5rem]",
+                  sorting.drag?.id === row.id && "opacity-50",
                 )}
               >
+                <SortHandle id={row.id} sorting={sorting} className="absolute left-0.5" />
+                <DropLine id={row.id} sorting={sorting} />
                 <span className="flex min-w-0 items-center gap-x-2 @max-md:flex-wrap">
                   <TypeIcon type={row.type} />
                   <span className={cn("shrink-0 text-xs font-medium text-muted-foreground", !counted.includes(row) && "line-through")}>{row.id}</span>
@@ -194,6 +207,7 @@ export function ChildItems({ epic, meta, setEpic, onOpen, onCreate, onChanged, o
           </Button>
         </form>
       </div>
+      <SortSaid sorting={sorting} />
       {error && (
         <p role="alert" className="text-sm text-destructive first-letter:uppercase">
           {error}

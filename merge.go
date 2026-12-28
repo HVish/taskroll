@@ -76,7 +76,9 @@ const mergeAuthor = "merge driver"
 //     share an id. One moved to different epics is in both of their files,
 //     which only a person can settle, so it is a conflict too.
 //
-// Records keep ours' order, and theirs' new records follow in their order.
+// Records keep ours' order, or theirs' where only that side sorted them, and
+// theirs' new records follow in their order. Both having sorted them is a
+// conflict, which keeps ours' order.
 func Merge(base, ours, theirs []byte, opt MergeOptions) (MergeResult, error) {
 	var res MergeResult
 	schema := 0
@@ -270,6 +272,9 @@ func Merge(base, ours, theirs []byte, opt MergeOptions) (MergeResult, error) {
 			conflict("%s moved to %s on one side and was archived with %s on the other, so it counts twice; check which is right", bi.ID, ours+theirs, o.Epic.ID)
 		}
 	}
+	if !inOrder(merged, bm, om, tm, b.Items, o.Items, t.Items) {
+		conflict("the items were sorted on both sides; kept the order of ours")
+	}
 	for i := range merged {
 		for old, next := range res.Renamed {
 			if merged[i].ID == next {
@@ -297,6 +302,38 @@ func Merge(base, ours, theirs []byte, opt MergeOptions) (MergeResult, error) {
 	}
 	res.Data, err = Encode(out)
 	return res, err
+}
+
+// inOrder sorts what all three versions have as theirs does, when only theirs
+// sorted it; the rest stays where it is. It reports false when both did, each
+// in another way.
+func inOrder(merged []Item, bm, om, tm map[string]Item, base, ours, theirs []Item) bool {
+	common := func(items []Item) (ids []string) {
+		for _, it := range items {
+			_, inBase := bm[it.ID]
+			_, inOurs := om[it.ID]
+			_, inTheirs := tm[it.ID]
+			if inBase && inOurs && inTheirs {
+				ids = append(ids, it.ID)
+			}
+		}
+		return ids
+	}
+	b, o, t := common(base), common(ours), common(theirs)
+	if slices.Equal(t, b) || slices.Equal(t, o) {
+		return true
+	}
+	if !slices.Equal(o, b) {
+		return false
+	}
+	have, next := byID(merged), 0
+	for i, it := range merged {
+		if slices.Contains(o, it.ID) {
+			merged[i] = have[t[next]]
+			next++
+		}
+	}
+	return true
 }
 
 // movedOut is where the tasks a side moved out of the epic since base went.

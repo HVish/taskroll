@@ -36,6 +36,7 @@ export interface ItemProps {
   onResolved: (row: Row) => void;
   go: Go;
   onCreateIn: (epic: Row, title: string) => void; // the whole form for a new item of an epic
+  onSorted: () => void; // the tasks of an epic are in another order
   onDeleted: (gone: Deleted) => void;
   onRestore: (id: string) => void;
 }
@@ -113,7 +114,7 @@ export function ItemView({ heading, ...props }: ItemProps & { heading: (title: R
   );
 }
 
-function Loaded({ row, setRow, meta, heading, placed, controls, onOpen, onChanged, onError, go, onCreateIn, onDeleted }: ItemProps & { row: Row; setRow: (r: Row) => void; heading: (title: ReactNode) => ReactNode }) {
+function Loaded({ row, setRow, meta, heading, placed, controls, onOpen, onChanged, onError, go, onCreateIn, onSorted, onDeleted }: ItemProps & { row: Row; setRow: (r: Row) => void; heading: (title: ReactNode) => ReactNode }) {
   const onRow = (r: Row, saved: boolean) => {
     setRow(r);
     if (saved) onChanged(`Saved ${r.id}`);
@@ -306,7 +307,7 @@ function Loaded({ row, setRow, meta, heading, placed, controls, onOpen, onChange
           <div className="grid min-w-0 grid-cols-1 content-start gap-6">
             <DescriptionField row={row} onRow={onRow} />
             {row.outro?.trim() && <Markdown text={row.outro} />}
-            {epic && meta && <ChildItems epic={row} meta={meta} setEpic={setRow} onOpen={onOpen} onCreate={(title) => onCreateIn(row, title)} onChanged={onChanged} onError={onError} />}
+            {epic && meta && <ChildItems epic={row} meta={meta} setEpic={setRow} onOpen={onOpen} onCreate={(title) => onCreateIn(row, title)} onChanged={onChanged} onSorted={onSorted} onError={onError} />}
             <Comments row={row} actor={meta?.actor ?? "?"} setRow={setRow} onChanged={onChanged} onError={onError} />
           </div>
         </div>
