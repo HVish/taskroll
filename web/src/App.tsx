@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Plus, Search } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
+import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, type Meta, type Row, type Status } from "@/lib/api";
+import { EpicTitles } from "@/lib/epics";
 import { useRoute } from "@/lib/route";
 import { STATUS_NAMES, recentlyDone } from "@/lib/status";
 import { cn } from "@/lib/utils";
@@ -14,9 +13,9 @@ import { FilterBar } from "@/components/FilterBar";
 import { ItemPage, ItemSheet } from "@/components/ItemSheet";
 import { ItemTable } from "@/components/ItemTable";
 import { NewTaskDialog } from "@/components/NewTaskDialog";
+import { ProjectHeader } from "@/components/ProjectHeader";
 import { SearchDialog } from "@/components/SearchDialog";
-
-const VIEW_NAMES = { board: "Board", list: "List", epics: "Epics", item: "" };
+import { TopBar } from "@/components/TopBar";
 
 // Whether the sidebar is folded is a per-viewer convenience; storage can be
 // missing or throw.
@@ -28,8 +27,6 @@ function storedSidebar(): boolean {
     return true;
   }
 }
-
-const APPLE = /Mac|iPhone|iPad/.test(navigator.platform);
 
 export function App() {
   const [meta, setMeta] = useState<Meta | null>(null);
@@ -53,7 +50,10 @@ export function App() {
   const reload = useCallback(() => setVersion((v) => v + 1), []);
 
   useEffect(() => {
-    api.meta().then(setMeta).catch((e: Error) => say(e.message, true));
+    api
+      .meta()
+      .then(setMeta)
+      .catch((e: Error) => say(e.message, true));
   }, [version, say]);
 
   // The tab names the project, and the item when one is open, so several
@@ -113,8 +113,7 @@ export function App() {
 
   const boardRows =
     rows && view === "board" ? rows.filter((r) => (r.status !== "dropped" || filters.status === "dropped") && (filters.all || r.status !== "done" || recentlyDone(r.done, r.closed_at))) : rows;
-  const hiddenDone =
-    rows && view === "board" && !filters.all ? rows.filter((r) => r.status === "done" && !recentlyDone(r.done, r.closed_at)).length : 0;
+  const hiddenDone = rows && view === "board" && !filters.all ? rows.filter((r) => r.status === "done" && !recentlyDone(r.done, r.closed_at)).length : 0;
 
   const move = async ({ id, status: from }: Row, status: Status) => {
     try {
@@ -138,92 +137,79 @@ export function App() {
   };
 
   return (
-    <SidebarProvider open={sidebar} onOpenChange={foldSidebar} className="h-dvh min-h-0">
-      <AppSidebar meta={meta} route={route} go={go} onError={onError} />
-      <SidebarInset className="min-h-0 min-w-0">
-        <header className="flex items-center gap-2 border-b px-3 py-2.5 sm:px-4">
-          <SidebarTrigger />
-          <span className="truncate text-sm font-medium">{VIEW_NAMES[view] || itemId}</span>
-          <Button variant="outline" className="ml-auto text-muted-foreground sm:w-56 sm:justify-start" onClick={() => setSearching(true)} aria-label="Search ids and titles">
-            <Search data-icon="inline-start" />
-            <span className="hidden sm:inline">Search</span>
-            <kbd className="ml-auto hidden font-sans text-xs sm:inline">{APPLE ? "⌘K" : "Ctrl K"}</kbd>
-          </Button>
-          <Button onClick={() => setCreating(true)} disabled={!meta}>
-            <Plus data-icon="inline-start" /> New task
-          </Button>
-        </header>
+    <EpicTitles epics={meta?.epics}>
+      <SidebarProvider open={sidebar} onOpenChange={foldSidebar} className="h-dvh min-h-0 flex-col">
+        <TopBar meta={meta} onSearch={() => setSearching(true)} onCreate={() => setCreating(true)} onError={onError} />
+        <div className="flex min-h-0 flex-1">
+          <AppSidebar meta={meta} route={route} go={go} />
+          <SidebarInset className="min-h-0 min-w-0">
+            {view !== "item" && <ProjectHeader name={meta?.name || "taskroll"} route={route} go={go} />}
 
-        {view === "item" && itemId ? (
-          <ItemPage {...itemProps} id={itemId} />
-        ) : (
-          <div className="flex min-h-0 flex-1 flex-col gap-4 px-3 py-4 sm:px-4">
-            {view === "epics" ? (
-              <EpicsView version={version} go={go} onError={onError} />
+            {view === "item" && itemId ? (
+              <ItemPage {...itemProps} id={itemId} go={go} />
             ) : (
-              <>
-                {meta && (
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <FilterBar meta={meta} filters={filters} onChange={(f, replace) => go({ filters: f }, replace)} />
-                    {boardRows && <span className="text-xs text-muted-foreground tabular-nums">{boardRows.length} item(s)</span>}
-                  </div>
-                )}
-                {!rows ? (
-                  <div className="grid flex-1 grid-cols-1 gap-4 sm:grid-cols-3">
-                    {[0, 1, 2].map((i) => (
-                      <Skeleton key={i} className="h-64 rounded-xl" />
-                    ))}
-                  </div>
-                ) : view === "board" ? (
-                  <Board
-                    rows={boardRows ?? []}
-                    only={filters.status}
-                    showDone={filters.all}
-                    hiddenDone={hiddenDone}
-                    onShowAllDone={() => go({ filters: { ...filters, all: true } })}
-                    onOpen={openItem}
-                    onMove={(row, status) => void move(row, status)}
-                  />
+              <div className="flex min-h-0 flex-1 flex-col gap-4 px-4 pt-4 pb-4 sm:px-6">
+                {view === "epics" ? (
+                  <EpicsView version={version} go={go} onOpen={openItem} onError={onError} />
                 ) : (
-                  <ItemTable rows={rows} onOpen={openItem} />
+                  <>
+                    {meta && <FilterBar meta={meta} filters={filters} count={boardRows?.length} onChange={(f, replace) => go({ filters: f }, replace)} />}
+                    {!rows ? (
+                      <div className="grid flex-1 grid-cols-1 gap-4 sm:grid-cols-3">
+                        {[0, 1, 2].map((i) => (
+                          <Skeleton key={i} className="h-64 rounded-xl" />
+                        ))}
+                      </div>
+                    ) : view === "board" ? (
+                      <Board
+                        rows={boardRows ?? []}
+                        only={filters.status}
+                        showDone={filters.all}
+                        hiddenDone={hiddenDone}
+                        onShowAllDone={() => go({ filters: { ...filters, all: true } })}
+                        onOpen={openItem}
+                        onCreate={() => setCreating(true)}
+                        onMove={(row, status) => void move(row, status)}
+                      />
+                    ) : (
+                      <ItemTable rows={rows} onOpen={openItem} />
+                    )}
+                  </>
                 )}
-              </>
+              </div>
             )}
-          </div>
+          </SidebarInset>
+        </div>
+
+        {meta && (
+          <NewTaskDialog
+            open={creating}
+            meta={meta}
+            defaultEpic={filters.epic}
+            onOpenChange={setCreating}
+            onCreated={(row) => {
+              setCreating(false);
+              say(`Added ${row.id}`);
+              reload();
+              openItem(row.id);
+            }}
+          />
         )}
-      </SidebarInset>
 
-      {meta && (
-        <NewTaskDialog
-          open={creating}
-          meta={meta}
-          defaultEpic={filters.epic}
-          onOpenChange={setCreating}
-          onCreated={(row) => {
-            setCreating(false);
-            say(`Added ${row.id}`);
-            reload();
-            openItem(row.id);
-          }}
-        />
-      )}
+        <SearchDialog open={searching} onOpenChange={setSearching} onOpen={openItem} onError={onError} />
 
-      <SearchDialog open={searching} onOpenChange={setSearching} onOpen={openItem} onError={onError} />
+        <ItemSheet {...itemProps} id={view === "item" ? null : itemId} onOpenPage={() => go({ view: "item" })} onClose={() => go({ item: null })} />
 
-      <ItemSheet {...itemProps} id={view === "item" ? null : itemId} onOpenPage={() => go({ view: "item" })} onClose={() => go({ item: null })} />
-
-      <div aria-live="polite" role="status" className="pointer-events-none fixed right-4 bottom-4 z-[60] flex justify-end">
-        {toast && (
-          <div
-            className={cn(
-              "pointer-events-auto max-w-sm rounded-lg border bg-popover px-4 py-2.5 text-sm text-popover-foreground shadow-lg",
-              toast.error && "border-destructive/50 text-destructive",
-            )}
-          >
-            {toast.msg}
-          </div>
-        )}
-      </div>
-    </SidebarProvider>
+        <div aria-live="polite" role="status" className="pointer-events-none fixed right-4 bottom-4 z-[60] flex justify-end">
+          {toast && (
+            <div
+              className={cn("pointer-events-auto max-w-sm rounded-xl border bg-popover px-4 py-2.5 text-sm text-popover-foreground shadow-lg", toast.error && "border-destructive/50 text-destructive")}
+            >
+              {toast.msg}
+            </div>
+          )}
+        </div>
+      </SidebarProvider>
+    </EpicTitles>
   );
 }

@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { findItems, useAllItems } from "@/lib/items";
-import { STATUS_DOT, STATUS_NAMES } from "@/lib/status";
-import { cn } from "@/lib/utils";
+import { StatusLozenge, TypeIcon } from "./StatusIcon";
 
 // SearchDialog finds any item by its id or title, whatever the filters say.
 export function SearchDialog({ open, onOpenChange, onOpen, onError }: { open: boolean; onOpenChange: (open: boolean) => void; onOpen: (id: string) => void; onError: (msg: string) => void }) {
@@ -28,9 +27,10 @@ export function SearchDialog({ open, onOpenChange, onOpen, onError }: { open: bo
                   onOpen(r.id);
                 }}
               >
-                <span role="img" aria-label={STATUS_NAMES[r.status]} title={STATUS_NAMES[r.status]} className={cn("size-2 shrink-0 rounded-full", STATUS_DOT[r.status])} />
-                <span className="shrink-0 font-mono text-xs text-muted-foreground">{r.id}</span>
-                <span className="truncate">{r.title}</span>
+                <TypeIcon type={r.type} />
+                <span className="shrink-0 text-xs font-medium text-muted-foreground">{r.id}</span>
+                <span className="min-w-0 flex-1 truncate">{r.title}</span>
+                <StatusLozenge status={r.status} />
               </CommandItem>
             ))}
           </CommandGroup>

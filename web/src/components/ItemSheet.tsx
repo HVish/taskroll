@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import type { Go } from "@/lib/route";
 import { ItemView, type ItemProps } from "./ItemView";
 
 // ItemSheet is the item in a panel over the board, the list or the epics.
@@ -25,17 +26,28 @@ export function ItemSheet({ id, onClose, ...props }: Omit<ItemProps, "id"> & { i
         }}
       >
         <SheetDescription className="sr-only">Details, status and comments for {id}</SheetDescription>
-        {id && <ItemView {...props} id={id} heading={(title) => <SheetTitle className="pr-8 text-lg leading-snug">{title}</SheetTitle>} />}
+        {id && <ItemView {...props} id={id} heading={(title) => <SheetTitle className="pr-8 text-xl leading-snug font-semibold tracking-tight">{title}</SheetTitle>} />}
       </SheetContent>
     </Sheet>
   );
 }
 
-export function ItemPage(props: ItemProps) {
+export function ItemPage({ go, ...props }: ItemProps & { go: Go }) {
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-5xl">
-        <ItemView {...props} heading={(title) => <h1 className="text-xl leading-snug font-semibold">{title}</h1>} />
+      <div className="mx-auto max-w-6xl pt-3">
+        <a
+          href="/"
+          className="mx-5 text-xs text-muted-foreground hover:underline sm:mx-7"
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+            e.preventDefault();
+            go({ view: "board", item: null });
+          }}
+        >
+          Projects / {props.meta?.name || "taskroll"}
+        </a>
+        <ItemView {...props} heading={(title) => <h1 className="text-2xl leading-snug font-semibold tracking-tight">{title}</h1>} />
       </div>
     </div>
   );

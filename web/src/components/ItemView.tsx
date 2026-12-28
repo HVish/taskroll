@@ -5,13 +5,15 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ApiError, api, type Meta, type Row, type Status } from "@/lib/api";
+import { EpicIcon, useEpicTitle } from "@/lib/epics";
 import { itemPath } from "@/lib/route";
-import { STATUS_DOT, STATUS_NAMES } from "@/lib/status";
-import { cn } from "@/lib/utils";
+import { STATUS_NAMES } from "@/lib/status";
 import { DependsField, DescriptionField, EpicField, ItemIds, LabelsField, Reference, SizeField, TitleField } from "./fields";
-import { ItemBadges } from "./ItemBadges";
+import { ItemState } from "./ItemBadges";
 import { Markdown } from "./Markdown";
 import { MarkdownEditor } from "./MarkdownEditor";
+import { Avatar } from "./Avatar";
+import { StatusLozenge, TypeIcon } from "./StatusIcon";
 
 export interface ItemProps {
   id: string;
@@ -84,13 +86,22 @@ function Loaded({ row, setRow, meta, heading, onOpen, onOpenPage, onChanged, onE
     }
   };
 
+  const epicTitle = useEpicTitle();
   const labels = Object.fromEntries((meta?.fields ?? []).map((f) => [f.key, f.label]));
 
   return (
     <div className="@container">
-      <header className="grid gap-2 px-4 pt-4 pb-2">
-        <div className="flex items-center gap-1 font-mono text-xs text-muted-foreground">
-          <span className="mr-1">{row.id}</span>
+      <header className="grid gap-2 px-5 pt-5 pb-3 sm:px-7">
+        <div className="flex min-w-0 items-center gap-1.5 pr-8 text-sm text-muted-foreground">
+          {row.epic && (
+            <>
+              <EpicIcon id={row.epic} />
+              <span className="truncate">{epicTitle(row.epic)}</span>
+              <span aria-hidden>/</span>
+            </>
+          )}
+          <TypeIcon type={row.type} />
+          <span className="mr-1 shrink-0">{row.id}</span>
           <Button variant="ghost" size="icon-xs" onClick={() => void copyLink()} aria-label="Copy link to this item" title="Copy link">
             <Link2 />
           </Button>
@@ -119,70 +130,74 @@ function Loaded({ row, setRow, meta, heading, onOpen, onOpenPage, onChanged, onE
           )}
         </div>
         {heading(<TitleField row={row} onRow={onRow} />)}
-        <ItemBadges row={row} />
       </header>
 
-      <div className="grid grid-cols-1 gap-6 px-4 pt-2 pb-8 @2xl:grid-cols-[minmax(0,1fr)_17rem]">
-        <aside aria-label="Details" className="grid content-start gap-4 text-sm @2xl:order-last @2xl:border-l @2xl:pl-5">
+      <div className="grid grid-cols-1 gap-7 px-5 pt-2 pb-8 sm:px-7 @2xl:grid-cols-[minmax(0,1fr)_19rem]">
+        <aside aria-label="Details" className="grid content-start gap-3 self-start text-sm @2xl:order-last">
           <StatusField row={row} statuses={meta?.statuses ?? []} setRow={setRow} onChanged={onChanged} onError={onError} />
-          <dl className="grid grid-cols-[6rem_minmax(0,1fr)] items-start gap-x-3">
-            <Field label="Type">{row.type}</Field>
-            {meta && (
-              <Field label="Size">
-                <SizeField row={row} meta={meta} onRow={onRow} />
+          <div className="rounded-2xl border">
+            <h3 className="border-b px-4 py-2.5 font-semibold">Details</h3>
+            <dl className="px-4 py-3 grid grid-cols-[5.5rem_minmax(0,1fr)] items-start gap-x-3 gap-y-0.5">
+              <Field label="Type">{row.type}</Field>
+              {meta && (
+                <Field label="Size">
+                  <SizeField row={row} meta={meta} onRow={onRow} />
+                </Field>
+              )}
+              {meta && row.epic && (
+                <Field label="Epic">
+                  <EpicField row={row} meta={meta} onRow={onRow} />
+                </Field>
+              )}
+              {meta && (
+                <Field label="Labels">
+                  <LabelsField row={row} meta={meta} onRow={onRow} />
+                </Field>
+              )}
+              {Object.entries(row.fields ?? {}).map(([k, v]) => (
+                <Field key={k} label={labels[k] ?? k}>
+                  {v}
+                </Field>
+              ))}
+              <Field label="Depends on">
+                <DependsField row={row} onRow={onRow} onOpen={onOpen} onError={onError} />
               </Field>
-            )}
-            {meta && row.epic && (
-              <Field label="Epic">
-                <EpicField row={row} meta={meta} onRow={onRow} />
-              </Field>
-            )}
-            {meta && (
-              <Field label="Labels">
-                <LabelsField row={row} meta={meta} onRow={onRow} />
-              </Field>
-            )}
-            {Object.entries(row.fields ?? {}).map(([k, v]) => (
-              <Field key={k} label={labels[k] ?? k}>
-                {v}
-              </Field>
-            ))}
-            <Field label="Depends on">
-              <DependsField row={row} onRow={onRow} onOpen={onOpen} onError={onError} />
-            </Field>
-            {(row.blocked_by?.length ?? 0) > 0 && (
-              <Field label="Blocked by">
-                <ItemIds ids={row.blocked_by!} onOpen={onOpen} />
-              </Field>
-            )}
-            {(row.dependents?.length ?? 0) > 0 && (
-              <Field label="Unblocks">
-                <ItemIds ids={row.dependents!} onOpen={onOpen} />
-              </Field>
-            )}
-            {(row.closes?.length ?? 0) > 0 && (
-              <Field label="Closes">
-                <span className="flex flex-wrap gap-x-2">
-                  {row.closes!.map((c) => (
-                    <Reference key={c} row={row} entry={c} onOpen={onOpen} />
-                  ))}
-                </span>
-              </Field>
-            )}
-            {(row.notes ?? []).map((n, i) => (
-              <Field key={i} label="Note">
-                {n}
-              </Field>
-            ))}
-            {row.done && <Field label="Done">{row.done}</Field>}
-            {(row.created_at || row.created_by) && <Field label="Created">{stamp(row.created_at, row.created_by)}</Field>}
-            {(row.closed_at || row.closed_by) && <Field label="Closed">{stamp(row.closed_at, row.closed_by)}</Field>}
-          </dl>
+              {(row.blocked_by?.length ?? 0) > 0 && (
+                <Field label="Blocked by">
+                  <ItemIds ids={row.blocked_by!} onOpen={onOpen} />
+                </Field>
+              )}
+              {(row.dependents?.length ?? 0) > 0 && (
+                <Field label="Unblocks">
+                  <ItemIds ids={row.dependents!} onOpen={onOpen} />
+                </Field>
+              )}
+              {(row.closes?.length ?? 0) > 0 && (
+                <Field label="Closes">
+                  <span className="flex flex-wrap gap-x-2">
+                    {row.closes!.map((c) => (
+                      <Reference key={c} row={row} entry={c} onOpen={onOpen} />
+                    ))}
+                  </span>
+                </Field>
+              )}
+              {(row.notes ?? []).map((n, i) => (
+                <Field key={i} label="Note">
+                  {n}
+                </Field>
+              ))}
+              {row.done && <Field label="Done">{row.done}</Field>}
+            </dl>
+          </div>
+          <div className="grid gap-1 px-1 text-xs text-muted-foreground">
+            {(row.created_at || row.created_by) && <p>Created {stamp(row.created_at, row.created_by)}</p>}
+            {(row.closed_at || row.closed_by) && <p>Closed {stamp(row.closed_at, row.closed_by)}</p>}
+          </div>
         </aside>
 
         <div className="grid min-w-0 grid-cols-1 content-start gap-6">
           <DescriptionField row={row} onRow={onRow} />
-          <Comments row={row} setRow={setRow} onChanged={onChanged} onError={onError} />
+          <Comments row={row} actor={meta?.actor ?? "?"} setRow={setRow} onChanged={onChanged} onError={onError} />
         </div>
       </div>
     </div>
@@ -196,8 +211,17 @@ interface PartProps {
   onError: (msg: string) => void;
 }
 
+const STATUS_BUTTON: Record<Status, string> = {
+  todo: "bg-foreground/10 text-foreground hover:bg-foreground/15",
+  in_progress: "bg-sky-700 text-white hover:bg-sky-800",
+  in_review: "bg-violet-700 text-white hover:bg-violet-800",
+  done: "bg-emerald-700 text-white hover:bg-emerald-800",
+  dropped: "bg-foreground/10 text-muted-foreground hover:bg-foreground/15",
+};
+
 function StatusField({ row, statuses, setRow, onChanged, onError }: PartProps & { statuses: Status[] }) {
   const [shipped, setShipped] = useState("");
+  const [dated, setDated] = useState(false); // done on a day other than today
   const [busy, setBusy] = useState(false);
 
   const move = async (status: Status) => {
@@ -216,11 +240,10 @@ function StatusField({ row, statuses, setRow, onChanged, onError }: PartProps & 
 
   const open = row.status !== "done" && row.status !== "dropped";
   return (
-    <div className="flex flex-wrap items-end gap-3">
+    <div className="flex flex-wrap items-center gap-3">
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="outline" disabled={busy} aria-label={`Status: ${STATUS_NAMES[row.status]}`}>
-            <span className={cn("size-2 rounded-full", STATUS_DOT[row.status])} />
+          <Button disabled={busy} className={STATUS_BUTTON[row.status]} aria-label={`Status: ${STATUS_NAMES[row.status]}`}>
             {STATUS_NAMES[row.status]}
             <ChevronDown data-icon="inline-end" />
           </Button>
@@ -230,25 +253,37 @@ function StatusField({ row, statuses, setRow, onChanged, onError }: PartProps & 
             .filter((s) => s !== row.status)
             .map((s) => (
               <DropdownMenuItem key={s} onSelect={() => void move(s)}>
-                <span className={cn("size-2 rounded-full", STATUS_DOT[s])} />
-                {STATUS_NAMES[s]}
+                <StatusLozenge status={s} />
               </DropdownMenuItem>
             ))}
+          {open && <DropdownMenuItem onSelect={() => setDated(true)}>Done on another day</DropdownMenuItem>}
         </DropdownMenuContent>
       </DropdownMenu>
-      {open && (
-        <div className="flex flex-col gap-1">
-          <Label htmlFor="shipped" className="text-xs text-muted-foreground">
-            Shipped on (for Done; empty is today)
-          </Label>
-          <Input id="shipped" type="date" className="w-44" value={shipped} onChange={(e) => setShipped(e.target.value)} />
-        </div>
+      <ItemState row={row} />
+      {open && dated && (
+        <form
+          className="flex w-full items-end gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void move("done");
+          }}
+        >
+          <div className="grid flex-1 gap-1">
+            <Label htmlFor="shipped" className="text-xs text-muted-foreground">
+              Done on
+            </Label>
+            <Input id="shipped" type="date" required value={shipped} onChange={(e) => setShipped(e.target.value)} />
+          </div>
+          <Button type="submit" disabled={busy || !shipped}>
+            Mark done
+          </Button>
+        </form>
       )}
     </div>
   );
 }
 
-function Comments({ row, setRow, onChanged, onError }: PartProps) {
+function Comments({ row, actor, setRow, onChanged, onError }: PartProps & { actor: string }) {
   const [comment, setComment] = useState("");
   const [sent, setSent] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -271,35 +306,35 @@ function Comments({ row, setRow, onChanged, onError }: PartProps) {
   };
 
   return (
-    <section aria-label="Comments" className="grid grid-cols-1 gap-3">
-      <h3 className="text-sm font-medium">
-        Comments <span className="text-muted-foreground">{row.comments?.length ?? 0}</span>
+    <section aria-label="Activity" className="grid grid-cols-1 gap-4">
+      <h3 className="text-sm font-semibold">
+        Activity <span className="font-normal text-muted-foreground">{row.comments?.length ?? 0}</span>
       </h3>
-      <ol className="grid grid-cols-1 gap-3">
-        {(row.comments ?? []).map((c, i) => (
-          <li key={i} className="min-w-0 rounded-lg border bg-muted/30 p-3">
-            <div className="mb-1 text-xs text-muted-foreground">
-              {c.author ?? "unknown"} · {c.date}
+      <form data-editing={comment ? true : undefined} onSubmit={(e) => void add(e)} className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3">
+        <Avatar name={actor} />
+        <div className="grid gap-2">
+          {/* The key takes the editor back to writing once a comment is sent. */}
+          <MarkdownEditor key={sent} label="Add a comment" placeholder="Add a comment (markdown)" dirty={comment.trim() !== ""} value={comment} onChange={setComment} onSubmit={() => void add()} />
+          {comment.trim() && (
+            <Button type="submit" className="justify-self-start" disabled={busy}>
+              Save
+            </Button>
+          )}
+        </div>
+      </form>
+      <ol aria-label="Comments, newest first" className="grid grid-cols-1 gap-5">
+        {[...(row.comments ?? [])].reverse().map((c, i, list) => (
+          <li key={list.length - i} className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3">
+            <Avatar name={c.author ?? "?"} />
+            <div>
+              <p className="mb-1 pt-1 text-sm">
+                <span className="font-medium">{c.author ?? "unknown"}</span> <span className="ml-1 text-xs text-muted-foreground">{c.date}</span>
+              </p>
+              <Markdown text={c.body} />
             </div>
-            <Markdown text={c.body} />
           </li>
         ))}
       </ol>
-      <form data-editing={comment ? true : undefined} onSubmit={(e) => void add(e)} className="grid gap-2">
-        {/* The key takes the editor back to writing once a comment is sent. */}
-        <MarkdownEditor
-          key={sent}
-          label="Add a comment"
-          placeholder="Add a comment (markdown)"
-          dirty={comment.trim() !== ""}
-          value={comment}
-          onChange={setComment}
-          onSubmit={() => void add()}
-        />
-        <Button type="submit" className="justify-self-end" disabled={busy || !comment.trim()}>
-          Comment
-        </Button>
-      </form>
     </section>
   );
 }

@@ -334,8 +334,13 @@ func TestEdit(t *testing.T) {
 		t.Errorf("series: %v %v", m.Series, err)
 	}
 	var epics []Epic
-	if err := json.Unmarshal(s.do(t, req{method: "GET", path: "/api/epics", cookie: true}).Body.Bytes(), &epics); err != nil || len(epics) != 2 || epics[1].Intro != second.Epic.Intro || epics[1].Done != 1 || epics[1].Open != 2 {
+	if err := json.Unmarshal(s.do(t, req{method: "GET", path: "/api/epics", cookie: true}).Body.Bytes(), &epics); err != nil || len(epics) != 2 || epics[1].Intro != second.Epic.Intro || epics[1].Done != 1 || epics[1].Open != 2 || epics[1].Active != 0 {
 		t.Errorf("epics: %+v %v", epics, err)
+	}
+	before := epics[1]
+	s.do(t, write("/api/items/D-002/status", `{"status":"in_review"}`))
+	if err := json.Unmarshal(s.do(t, req{method: "GET", path: "/api/epics", cookie: true}).Body.Bytes(), &epics); err != nil || epics[1].Active != before.Active+1 || epics[1].Open != before.Open {
+		t.Errorf("one in review: %+v %v", epics, err)
 	}
 }
 

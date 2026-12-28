@@ -1,31 +1,48 @@
+import { Lock, Zap } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import type { Row } from "@/lib/api";
-import { shortEpic } from "@/lib/status";
 
-export function ItemBadges({ row, showEpic = true }: { row: Row; showEpic?: boolean }) {
+// ItemState says whether open work can start. Most of it waits for something,
+// so that is said quietly.
+export function ItemState({ row }: { row: Row }) {
+  if (row.status === "done" || row.status === "dropped") return null;
   const blockers = [...(row.blocked_by ?? []), ...(row.conditions ?? [])];
+  if (blockers.length > 0) {
+    return (
+      <span className="inline-flex h-5 items-center gap-1 text-xs whitespace-nowrap text-muted-foreground" title={"Waits for " + blockers.join(", ")}>
+        <Lock aria-hidden className="size-3" /> blocked
+      </span>
+    );
+  }
+  if (!row.ready) return null;
   return (
-    <div className="flex flex-wrap gap-1">
-      {row.type === "bug" && <Badge variant="destructive">bug</Badge>}
-      {row.blocker && <Badge variant="destructive">blocker</Badge>}
-      {row.size && <Badge variant="secondary">{row.size}</Badge>}
-      {showEpic && row.epic && <Badge variant="outline">{shortEpic(row.epic)}</Badge>}
-      {!row.epic && <Badge variant="outline">{row.type}</Badge>}
+    <span className="inline-flex h-5 items-center gap-1 text-xs font-medium whitespace-nowrap text-emerald-700 dark:text-emerald-400">
+      <Zap aria-hidden className="size-3" /> ready
+    </span>
+  );
+}
+
+export function LabelTags({ row }: { row: Row }) {
+  return (
+    <>
+      {row.blocker && (
+        <Badge variant="destructive" className="h-4.5 rounded-lg px-1.5 text-[0.6875rem]">
+          blocker
+        </Badge>
+      )}
       {(row.labels ?? []).map((l) => (
-        <Badge key={l} variant="outline">
+        <Badge key={l} variant="outline" className="h-4.5 rounded-lg px-1.5 text-[0.6875rem] font-normal">
           {l}
         </Badge>
       ))}
-      {row.status !== "done" && row.status !== "dropped" && blockers.length > 0 && (
-        <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-400" title={blockers.join(", ")}>
-          blocked
-        </Badge>
-      )}
-      {row.status !== "done" && row.status !== "dropped" && blockers.length === 0 && row.ready && (
-        <Badge variant="outline" className="border-emerald-500/50 text-emerald-700 dark:text-emerald-400">
-          ready
-        </Badge>
-      )}
-    </div>
+    </>
+  );
+}
+
+export function SizeBadge({ size }: { size: string }) {
+  return (
+    <span title={`Size ${size}`} className="grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-muted px-1.5 text-[0.6875rem] font-semibold text-muted-foreground">
+      {size}
+    </span>
   );
 }

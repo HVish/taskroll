@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import type { Meta, Row } from "@/lib/api";
 import { useField, valueOf } from "@/lib/edit";
+import { EpicIcon } from "@/lib/epics";
 import { findItems, useAllItems } from "@/lib/items";
 import { Markdown } from "./Markdown";
 import { MarkdownEditor } from "./MarkdownEditor";
@@ -140,7 +141,7 @@ export function DescriptionField({ row, onRow }: { row: Row; onRow: OnRow }) {
     return (
       <section aria-label="Description" className="grid grid-cols-1 gap-2">
         <div className="flex items-center gap-2">
-          <h3 className="text-sm font-medium">Description</h3>
+          <h3 className="text-sm font-semibold">Description</h3>
           <Button size="xs" variant="ghost" onClick={d.begin} aria-label="Edit the description">
             <Pencil data-icon="inline-start" /> Edit
           </Button>
@@ -175,7 +176,7 @@ export function DescriptionField({ row, onRow }: { row: Row; onRow: OnRow }) {
       }}
       onKeyDown={(e) => e.key === "Escape" && !d.dirty && d.end()}
     >
-      <h3 className="text-sm font-medium">Description</h3>
+      <h3 className="text-sm font-semibold">Description</h3>
       {d.stale && <Newer error={d.error}>{d.now ? <Markdown text={d.now} /> : "(empty)"}</Newer>}
       <MarkdownEditor label="Description (markdown)" rows={10} autoFocus dirty={d.dirty} value={d.draft} onChange={d.change} onSubmit={() => void d.submit()} />
       {d.error && !d.stale && (
@@ -220,13 +221,15 @@ export function EpicField({ row, meta, onRow }: { row: Row; meta: Meta; onRow: O
   return (
     <>
       <Select value={row.epic} onValueChange={(v) => void f.save(v)} disabled={f.busy}>
-        <SelectTrigger size="sm" aria-label="Epic" className="-my-1 -ml-3 max-w-full bg-transparent hover:bg-muted">
-          <SelectValue>{title(row.epic)}</SelectValue>
+        <SelectTrigger size="sm" aria-label="Epic" className="-my-1 -ml-3 w-[calc(100%+--spacing(5))] gap-1 bg-transparent hover:bg-muted">
+          <SelectValue>
+            <EpicIcon id={row.epic} /> <span className="truncate">{title(row.epic)}</span>
+          </SelectValue>
         </SelectTrigger>
         <SelectContent>
           {epics.map((e) => (
             <SelectItem key={e.id} value={e.id}>
-              {e.title}
+              <EpicIcon id={e.id} /> {e.title}
             </SelectItem>
           ))}
         </SelectContent>
@@ -279,7 +282,7 @@ export function LabelsField({ row, meta, onRow }: { row: Row; meta: Meta; onRow:
       <div className="flex flex-wrap items-center gap-1">
         {have.map((l) => (
           <Entry key={l} name={l} busy={f.busy} onRemove={() => toggle(l)}>
-            <Badge variant="outline">{l}</Badge>
+            <Badge variant="secondary">{l}</Badge>
           </Entry>
         ))}
         {/* modal, or the panel's scroll lock stops the wheel in the list */}
@@ -321,7 +324,7 @@ export function LabelsField({ row, meta, onRow }: { row: Row; meta: Meta; onRow:
 
 function OpenItem({ id, text = id, onOpen }: { id: string; text?: string; onOpen: (id: string) => void }) {
   return (
-    <button type="button" className="text-left font-mono text-xs text-sky-700 underline-offset-4 dark:text-sky-400 hover:underline" onClick={() => onOpen(id)}>
+    <button type="button" className="text-left text-sm font-medium text-primary underline-offset-4 hover:underline" onClick={() => onOpen(id)}>
       {text}
     </button>
   );
@@ -381,7 +384,7 @@ export function DependsField({ row, onRow, onOpen, onError }: { row: Row; onRow:
                 <CommandGroup>
                   {found.map((r) => (
                     <CommandItem key={r.id} value={r.id} onSelect={() => add(r.id)}>
-                      <span className="shrink-0 font-mono text-xs text-muted-foreground">{r.id}</span>
+                      <span className="shrink-0 text-xs font-medium text-muted-foreground">{r.id}</span>
                       <span className="truncate">{r.title}</span>
                     </CommandItem>
                   ))}

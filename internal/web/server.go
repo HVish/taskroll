@@ -403,7 +403,8 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
 // Epic is a live epic as the epics view shows it.
 type Epic struct {
 	taskroll.EpicSummary
-	Intro string `json:"intro,omitempty"`
+	Active int    `json:"active"` // in progress or in review
+	Intro  string `json:"intro,omitempty"`
 }
 
 func (s *Server) epics(w http.ResponseWriter, _ *http.Request) {
@@ -412,14 +413,19 @@ func (s *Server) epics(w http.ResponseWriter, _ *http.Request) {
 		fail(w, http.StatusInternalServerError, err)
 		return
 	}
-	intro := map[string]string{}
+	intro, active := map[string]string{}, map[string]int{}
 	for _, f := range x.Files {
 		intro[f.Epic.ID] = f.Epic.Intro
+		for _, it := range f.Items {
+			if it.Status == taskroll.StatusInProgress || it.Status == taskroll.StatusInReview {
+				active[f.Epic.ID]++
+			}
+		}
 	}
 	out := []Epic{}
 	for _, e := range x.Epics() {
 		if e.Archived == "" {
-			out = append(out, Epic{e, intro[e.ID]})
+			out = append(out, Epic{e, active[e.ID], intro[e.ID]})
 		}
 	}
 	writeJSON(w, http.StatusOK, out)

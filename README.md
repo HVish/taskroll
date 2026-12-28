@@ -124,7 +124,7 @@ Entries in a collection link to their own file. `show --json` and `list --json` 
 taskroll serve             # prints http://127.0.0.1:PORT/?token=...; open that URL
 ```
 
-- **Board, List and Epics**, in a sidebar that folds. Drag a card to change its status; the Done column shows the last 14 days unless you ask for all. Epics shows how far each one is.
+- **Board, List and Epics**, as tabs. Drag a card to change its status; the Done column shows the last 14 days unless you ask for all. Epics shows how far each one is and opens to its tasks. The sidebar goes straight to one epic.
 - **An item** opens in a panel over the view, and has a page of its own at `/items/PAY-002`. Click its title, description, size, epic, labels or dependencies to change them. If somebody changed the same field while you were editing, nothing is overwritten: you see their version beside yours and choose.
 - **Finding things.** `⌘K` or `Ctrl-K` searches ids and titles. The filters are in the page's address, so a filtered view can be linked, and survives a reload and Back.
 - **Markdown** in descriptions, comments and epic intros is rendered, GitHub-flavoured, with a preview while you write. HTML in it is shown as text, links go only to the web, a mail address or the same page, and an image is a link rather than loaded, so a task cannot tell its author who reads it.

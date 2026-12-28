@@ -49,6 +49,7 @@ export interface EpicSummary {
 }
 
 export interface Epic extends EpicSummary {
+  active: number; // in progress or in review
   intro?: string;
 }
 

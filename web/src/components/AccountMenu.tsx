@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Copy, KeyRound, LogOut, Trash2, UserRound } from "lucide-react";
+import { Copy, KeyRound, LogOut, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { api, type AccessToken } from "@/lib/api";
 import { SIGNED_OUT_PATH } from "@/lib/route";
+import { Avatar } from "./Avatar";
 
 const day = (s?: string) => (s ? new Date(s).toLocaleDateString(undefined, { dateStyle: "medium" }) : "never");
 
@@ -29,11 +29,13 @@ export function AccountMenu({ actor, onError }: { actor: string; onError: (msg: 
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <SidebarMenuButton aria-label={`Account: ${actor}`}>
-            <UserRound /> <span>{actor}</span>
-          </SidebarMenuButton>
+          <button type="button" aria-label={`Account: ${actor}`} className="rounded-full outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+            <Avatar name={actor} />
+          </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" side="top" className="min-w-44">
+        <DropdownMenuContent align="end" className="min-w-52">
+          <DropdownMenuLabel className="truncate">{actor}</DropdownMenuLabel>
+          <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={() => setOpen(true)}>
             <KeyRound /> Access tokens
           </DropdownMenuItem>

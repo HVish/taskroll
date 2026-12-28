@@ -1,8 +1,11 @@
 import { useState } from "react";
+import { Check, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { Row, Status } from "@/lib/api";
-import { BOARD_STATUSES, RECENT_DONE_DAYS, STATUS_DOT, STATUS_NAMES } from "@/lib/status";
-import { ItemBadges } from "./ItemBadges";
+import { EpicTag } from "@/lib/epics";
+import { BOARD_STATUSES, RECENT_DONE_DAYS, STATUS_NAMES } from "@/lib/status";
+import { ItemState, LabelTags, SizeBadge } from "./ItemBadges";
+import { TypeIcon } from "./StatusIcon";
 
 interface Props {
   rows: Row[];
@@ -11,24 +14,22 @@ interface Props {
   hiddenDone: number; // done items older than the recent window, left out
   onShowAllDone: () => void;
   onOpen: (id: string) => void;
+  onCreate: () => void;
   onMove: (row: Row, status: Status) => void;
 }
 
-export function Board({ rows, only, showDone, hiddenDone, onShowAllDone, onOpen, onMove }: Props) {
+export function Board({ rows, only, showDone, hiddenDone, onShowAllDone, onOpen, onCreate, onMove }: Props) {
   const [over, setOver] = useState<Status | null>(null);
   const statuses = only ? [only] : BOARD_STATUSES;
   return (
-    <div className="grid min-h-0 flex-1 auto-cols-[minmax(17rem,24rem)] grid-flow-col justify-start gap-4 overflow-x-auto pb-2">
+    <div className="grid min-h-0 flex-1 auto-cols-[minmax(17rem,1fr)] grid-flow-col gap-3 overflow-x-auto pb-2">
       {statuses.map((status) => {
         const items = rows.filter((r) => r.status === status);
         return (
           <section
             key={status}
             aria-label={STATUS_NAMES[status]}
-            className={cn(
-              "flex min-h-0 flex-col rounded-xl border bg-muted/40 transition-colors",
-              over === status && "border-primary/60 bg-primary/5",
-            )}
+            className={cn("flex min-h-0 max-w-md flex-col rounded-2xl bg-muted/80 ring-1 ring-transparent transition dark:bg-sidebar", over === status && "bg-primary/8 ring-primary/50")}
             onDragOver={(e) => {
               e.preventDefault();
               setOver(status);
@@ -42,14 +43,12 @@ export function Board({ rows, only, showDone, hiddenDone, onShowAllDone, onOpen,
               if (row && row.status !== status) onMove(row, status);
             }}
           >
-            <header className="flex items-center gap-2 px-3 py-2.5 text-sm font-medium">
-              <span className={cn("size-2 rounded-full", STATUS_DOT[status])} />
+            <header className="flex items-center gap-2 px-3 pt-3 pb-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
               {STATUS_NAMES[status]}
-              <span className="ml-auto rounded-md bg-background px-1.5 text-xs tabular-nums text-muted-foreground">
-                {items.length}
-              </span>
+              <span className="tabular-nums">{items.length}</span>
+              {status === "done" && <Check aria-hidden className="size-4 text-emerald-600 dark:text-emerald-400" />}
             </header>
-            <div className="flex min-h-24 flex-col gap-2 overflow-y-auto px-2 pb-2">
+            <div className="flex min-h-24 flex-col gap-1.5 overflow-y-auto px-1.5 pt-0.5 pb-1.5">
               {items.map((row) => (
                 <article
                   key={row.id}
@@ -65,11 +64,20 @@ export function Board({ rows, only, showDone, hiddenDone, onShowAllDone, onOpen,
                       onOpen(row.id);
                     }
                   }}
-                  className="cursor-pointer rounded-lg border bg-card p-3 text-card-foreground shadow-xs transition hover:border-foreground/20 hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="cursor-pointer rounded-xl bg-card p-3 text-card-foreground shadow-[0_1px_1px_rgb(0_0_0/0.12),0_0_1px_rgb(0_0_0/0.3)] transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  <div className="mb-1 font-mono text-xs text-muted-foreground">{row.id}</div>
-                  <div className="mb-2 text-sm leading-snug">{row.title}</div>
-                  <ItemBadges row={row} />
+                  <div className="text-sm leading-snug text-pretty">{row.title}</div>
+                  <div className="mt-2 flex flex-wrap items-center gap-1 empty:hidden">
+                    {row.epic && <EpicTag id={row.epic} />}
+                    <LabelTags row={row} />
+                  </div>
+                  <div className="mt-2.5 flex items-center gap-1.5 text-xs">
+                    <TypeIcon type={row.type} />
+                    <span className={cn("font-medium text-muted-foreground", status === "done" && "line-through")}>{row.id}</span>
+                    <span className="ml-auto" />
+                    <ItemState row={row} />
+                    {row.size && <SizeBadge size={row.size} />}
+                  </div>
                 </article>
               ))}
               {items.length === 0 && (
@@ -77,12 +85,17 @@ export function Board({ rows, only, showDone, hiddenDone, onShowAllDone, onOpen,
                   {status === "done" && !showDone ? `Nothing done in the last ${RECENT_DONE_DAYS} days` : "Drop a card here"}
                 </p>
               )}
-              {status === "done" && !showDone && hiddenDone > 0 && (
+              {status === "todo" && (
                 <button
                   type="button"
-                  onClick={onShowAllDone}
-                  className="rounded-lg px-3 py-2 text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                  onClick={onCreate}
+                  className="flex items-center gap-1.5 rounded-xl px-2 py-1.5 text-left text-sm font-medium text-muted-foreground hover:bg-foreground/6 hover:text-foreground"
                 >
+                  <Plus aria-hidden className="size-4" /> Create
+                </button>
+              )}
+              {status === "done" && !showDone && hiddenDone > 0 && (
+                <button type="button" onClick={onShowAllDone} className="rounded-lg px-3 py-2 text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">
                   Showing the last {RECENT_DONE_DAYS} days · show {hiddenDone} older
                 </button>
               )}

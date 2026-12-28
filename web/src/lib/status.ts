@@ -10,19 +10,6 @@ export const STATUS_NAMES: Record<Status, string> = {
 
 export const BOARD_STATUSES: Status[] = ["todo", "in_progress", "in_review", "done"];
 
-// A dot colour per status, shared by the board headers, badges and menus.
-export const STATUS_DOT: Record<Status, string> = {
-  todo: "bg-muted-foreground/50",
-  in_progress: "bg-sky-500",
-  in_review: "bg-amber-500",
-  done: "bg-emerald-500",
-  dropped: "bg-muted-foreground/30",
-};
-
-export function shortEpic(id: string): string {
-  return /^epic-\d+/.exec(id)?.[0] ?? id;
-}
-
 // The board's Done column lists recent work unless every done item is asked
 // for: a long-lived tracker has hundreds, and the column is for "what just
 // shipped".

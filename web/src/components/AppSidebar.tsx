@@ -1,74 +1,71 @@
 import type { MouseEvent } from "react";
-import { LayoutGrid, Layers, List, ListChecks } from "lucide-react";
-import {
-  Sidebar,
-  SidebarContent,
-  SidebarFooter,
-  SidebarGroup,
-  SidebarGroupContent,
-  SidebarHeader,
-  SidebarMenu,
-  SidebarMenuButton,
-  SidebarMenuItem,
-  useSidebar,
-} from "@/components/ui/sidebar";
+import { Sidebar, SidebarContent, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import type { Meta } from "@/lib/api";
+import { EpicIcon } from "@/lib/epics";
 import { NO_FILTERS, hrefOf, type Go, type Route } from "@/lib/route";
-import { AccountMenu } from "./AccountMenu";
+import { ProjectIcon } from "./ProjectHeader";
 
-const VIEWS = [
-  { view: "board", name: "Board", Icon: LayoutGrid },
-  { view: "list", name: "List", Icon: List },
-  { view: "epics", name: "Epics", Icon: Layers },
-] as const;
-
-export function AppSidebar({ meta, route, go, onError }: { meta: Meta | null; route: Route; go: Go; onError: (msg: string) => void }) {
+export function AppSidebar({ meta, route, go }: { meta: Meta | null; route: Route; go: Go }) {
   const { setOpenMobile } = useSidebar();
+  const link = (next: Route) => ({
+    href: hrefOf(next),
+    onClick: (e: MouseEvent) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey) return; // a new tab or window
+      e.preventDefault();
+      setOpenMobile(false);
+      go(next);
+    },
+  });
+  const name = meta?.name || "taskroll";
+  const epics = (meta?.epics ?? []).filter((e) => e.open > 0);
   return (
-    <Sidebar collapsible="icon">
-      <SidebarHeader>
-        <div className="flex h-8 items-center gap-2 overflow-hidden px-2">
-          <ListChecks aria-hidden className="size-4 shrink-0" />
-          <span className="truncate text-sm font-semibold tracking-tight group-data-[collapsible=icon]:hidden">{meta?.name || "taskroll"}</span>
-        </div>
-      </SidebarHeader>
-      <SidebarContent>
+    <Sidebar className="md:top-13 md:h-[calc(100svh-(--spacing(13)))]">
+      <SidebarContent className="gap-0 py-2">
         <SidebarGroup>
+          <SidebarGroupLabel>Projects</SidebarGroupLabel>
           <SidebarGroupContent>
-            <nav aria-label="Views">
-              <SidebarMenu>
-                {VIEWS.map(({ view, name, Icon }) => {
-                  // The board and the list are two looks at one selection, so
-                  // the filters stay when changing between them.
-                  const next: Route = { view, item: null, filters: view === "epics" ? NO_FILTERS : route.filters };
-                  const open = (e: MouseEvent) => {
-                    if (e.metaKey || e.ctrlKey || e.shiftKey) return; // a new tab or window
-                    e.preventDefault();
-                    setOpenMobile(false);
-                    go(next);
-                  };
-                  return (
-                    <SidebarMenuItem key={view}>
-                      <SidebarMenuButton asChild isActive={route.view === view} tooltip={name}>
-                        <a href={hrefOf(next)} onClick={open} aria-current={route.view === view ? "page" : undefined}>
-                          <Icon /> <span>{name}</span>
-                        </a>
-                      </SidebarMenuButton>
-                    </SidebarMenuItem>
-                  );
-                })}
-              </SidebarMenu>
-            </nav>
+            <SidebarMenu>
+              <SidebarMenuItem>
+                <SidebarMenuButton asChild isActive={!route.filters.epic}>
+                  <a {...link({ view: "board", item: null, filters: NO_FILTERS })}>
+                    <ProjectIcon name={name} className="size-5 text-[0.625rem]" />
+                    <span>{name}</span>
+                  </a>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
-      </SidebarContent>
-      <SidebarFooter>
-        {meta?.hosted ? (
-          <AccountMenu actor={meta.actor} onError={onError} />
-        ) : (
-          meta && <p className="truncate px-3 py-1 text-xs text-muted-foreground group-data-[collapsible=icon]:hidden">as {meta.actor}</p>
+        {epics.length > 0 && (
+          <SidebarGroup>
+            <SidebarGroupLabel>Open epics</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <nav aria-label="Open epics">
+                <SidebarMenu>
+                  {epics.map((e) => {
+                    // From the list, stay in the list; from elsewhere, the board.
+                    const next: Route = { view: route.view === "list" ? "list" : "board", item: null, filters: { ...NO_FILTERS, epic: e.id } };
+                    const here = route.filters.epic === e.id;
+                    return (
+                      <SidebarMenuItem key={e.id}>
+                        <SidebarMenuButton asChild isActive={here}>
+                          <a {...link(next)} title={e.title} aria-current={here ? "true" : undefined}>
+                            <EpicIcon id={e.id} className="mx-0.5" />
+                            <span className="min-w-0 flex-1 truncate">{e.title}</span>
+                            <span className="text-xs text-muted-foreground tabular-nums" aria-label={`${e.open} open`}>
+                              {e.open}
+                            </span>
+                          </a>
+                        </SidebarMenuButton>
+                      </SidebarMenuItem>
+                    );
+                  })}
+                </SidebarMenu>
+              </nav>
+            </SidebarGroupContent>
+          </SidebarGroup>
         )}
-      </SidebarFooter>
+      </SidebarContent>
     </Sidebar>
   );
 }
