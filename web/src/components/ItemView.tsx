@@ -1,10 +1,10 @@
-import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
-import { ArrowRightLeft, ChevronDown, Columns3, ExternalLink, Link2 } from "lucide-react";
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { ArrowRightLeft, ChevronDown, Columns3, Ellipsis, ExternalLink, Link2, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { ApiError, api, type Meta, type Row, type Status } from "@/lib/api";
+import { ApiError, api, type Deleted, type Meta, type Row, type Status } from "@/lib/api";
 import { EpicIcon, EpicTitles, useEpicTitle } from "@/lib/epics";
 import { useProjectMeta } from "@/lib/meta";
 import { useWidth } from "@/lib/prefs";
@@ -16,6 +16,7 @@ import { ComponentField, DependsField, DescriptionField, EpicField, ItemIds, Lab
 import { ItemState } from "./ItemBadges";
 import { Markdown } from "./Markdown";
 import { MarkdownEditor } from "./MarkdownEditor";
+import { DeleteItemDialog } from "./DeleteDialogs";
 import { Avatar } from "./Avatar";
 import { MoveDialog } from "./ProjectDialogs";
 import { ProjectIcon } from "./ProjectHeader";
@@ -35,6 +36,8 @@ export interface ItemProps {
   onResolved: (row: Row) => void;
   go: Go;
   onCreateIn: (epic: Row, title: string) => void; // the whole form for a new item of an epic
+  onDeleted: (gone: Deleted) => void;
+  onRestore: (id: string) => void;
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -60,7 +63,7 @@ export function ItemView({ heading, ...props }: ItemProps & { heading: (title: R
   // item, so that nothing being written in it is lost.
   const [loaded, setLoaded] = useState<{ asked: string; row: Row; key: string } | null>(null);
   const row = loaded && (loaded.asked === id || loaded.row.id === id) ? loaded.row : null;
-  const [missing, setMissing] = useState("");
+  const [missing, setMissing] = useState<{ why: string; restore?: string } | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -69,10 +72,16 @@ export function ItemView({ heading, ...props }: ItemProps & { heading: (title: R
       .then((r) => {
         if (!live) return;
         setLoaded((was) => ({ asked: id, row: r, key: was && (was.asked === id || was.row.id === r.id) ? was.key : r.id }));
-        setMissing("");
+        setMissing(null);
       })
       // A reload that fails keeps the item, and what is being typed, in place.
-      .catch((e: Error) => live && setMissing(e.message));
+      // One that somebody deleted goes when nothing is.
+      .catch((e: Error) => {
+        if (!live) return;
+        const gone = e instanceof ApiError && (e.status === 410 || e.status === 404);
+        if (gone && !document.querySelector("[data-item] [data-dirty]")) setLoaded(null);
+        setMissing({ why: e.message, restore: e instanceof ApiError ? e.restore : undefined });
+      });
     return () => {
       live = false;
     };
@@ -88,7 +97,12 @@ export function ItemView({ heading, ...props }: ItemProps & { heading: (title: R
       <div className="p-5">
         <div className="flex justify-end">{props.controls}</div>
         {heading(id)}
-        <p className="mt-2 text-sm text-muted-foreground first-letter:uppercase">{missing || "Loading"}</p>
+        <p className="mt-2 text-sm text-muted-foreground first-letter:uppercase">{missing?.why ?? "Loading"}</p>
+        {missing?.restore && (
+          <Button className="mt-4" onClick={() => props.onRestore(missing.restore!)}>
+            Restore {missing.restore}
+          </Button>
+        )}
       </div>
     );
   }
@@ -99,7 +113,7 @@ export function ItemView({ heading, ...props }: ItemProps & { heading: (title: R
   );
 }
 
-function Loaded({ row, setRow, meta, heading, placed, controls, onOpen, onChanged, onError, go, onCreateIn }: ItemProps & { row: Row; setRow: (r: Row) => void; heading: (title: ReactNode) => ReactNode }) {
+function Loaded({ row, setRow, meta, heading, placed, controls, onOpen, onChanged, onError, go, onCreateIn, onDeleted }: ItemProps & { row: Row; setRow: (r: Row) => void; heading: (title: ReactNode) => ReactNode }) {
   const onRow = (r: Row, saved: boolean) => {
     setRow(r);
     if (saved) onChanged(`Saved ${r.id}`);
@@ -117,6 +131,15 @@ function Loaded({ row, setRow, meta, heading, placed, controls, onOpen, onChange
   };
 
   const [moving, setMoving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const menu = useRef<HTMLButtonElement>(null);
+  // Both change or end the item, and what is being written in it would be lost.
+  const root = useRef<HTMLDivElement>(null);
+  const settled = () => {
+    if (!root.current?.querySelector("[data-dirty]")) return true;
+    onError("Save or cancel what you are writing first");
+    return false;
+  };
   const task = row.type === "task" || row.type === "bug";
   const epic = row.type === "epic"; // which has no status, size or dependencies of its own
   const project = meta?.hosted ? (meta.name ?? row.project) : undefined;
@@ -126,7 +149,7 @@ function Loaded({ row, setRow, meta, heading, placed, controls, onOpen, onChange
 
   return (
     // The first line stays while the rest scrolls, so closing is in reach.
-    <div data-item className="@container flex min-h-0 flex-1 flex-col">
+    <div data-item ref={root} className="@container flex min-h-0 flex-1 flex-col">
       <nav aria-label="Breadcrumb" className="flex min-w-0 shrink-0 items-center gap-1.5 px-5 pt-4 pb-2 text-sm text-muted-foreground sm:px-7">
         {project && !placed && (
           <>
@@ -160,7 +183,23 @@ function Loaded({ row, setRow, meta, heading, placed, controls, onOpen, onChange
             </a>
           </Button>
         )}
-        <span className="-my-1 -mr-2 ml-auto flex shrink-0 items-center">{controls}</span>
+        <span className="-my-1 -mr-2 ml-auto flex shrink-0 items-center">
+          {meta?.hosted && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button ref={menu} variant="ghost" size="icon" aria-label="Actions" title="Actions">
+                  <Ellipsis />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-40">
+                <DropdownMenuItem variant="destructive" onSelect={() => settled() && setDeleting(true)}>
+                  <Trash2 /> Delete
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+          {controls}
+        </span>
       </nav>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <header className="px-5 pb-3 sm:px-7">{heading(<TitleField row={row} onRow={onRow} />)}</header>
@@ -189,11 +228,7 @@ function Loaded({ row, setRow, meta, heading, placed, controls, onOpen, onChange
                         className="-my-1 -ml-3 max-w-full font-normal"
                         title="Move to another project"
                         aria-label={`Project: ${project}. Move to another`}
-                        onClick={(e) => {
-                          // Moving gives it another id, and what is being written would be of the old one.
-                          if (e.currentTarget.closest("[data-item]")?.querySelector("[data-dirty]")) return onError("Save or cancel what you are writing first");
-                          setMoving(true);
-                        }}
+                        onClick={() => settled() && setMoving(true)}
                       >
                         <span className="truncate">{project}</span>
                         <ArrowRightLeft data-icon="inline-end" className="text-muted-foreground" />
@@ -276,6 +311,7 @@ function Loaded({ row, setRow, meta, heading, placed, controls, onOpen, onChange
           </div>
         </div>
       </div>
+      {meta?.hosted && <DeleteItemDialog open={deleting} row={row} menu={menu} onOpenChange={setDeleting} onDeleted={onDeleted} />}
       {meta?.hosted && (
         <MoveDialog
           open={moving}

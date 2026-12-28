@@ -70,7 +70,7 @@ func (tr *tracker) shared() []*cobra.Command {
 	return []*cobra.Command{
 		tr.whoamiCmd(), tr.listCmd(), tr.showCmd(), tr.statusCmd(), tr.doneCmd(), tr.editCmd(), tr.commentCmd(),
 		tr.velocityCmd(), tr.newEntryCmd(), tr.addCmd(), tr.epicCmd(), tr.archiveCmd(), tr.burndownCmd(),
-		tr.projectCmd(),
+		tr.projectCmd(), tr.deleteCmd(), tr.restoreCmd(), tr.trashCmd(),
 	}
 }
 

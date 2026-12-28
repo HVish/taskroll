@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ALL, ApiError, api, type Meta, type Row, type Status } from "@/lib/api";
+import { ALL, ApiError, api, type Deleted, type Meta, type Row, type Status } from "@/lib/api";
 import { EpicTitles } from "@/lib/epics";
 import { readPref, useChoice, useWidth, writePref } from "@/lib/prefs";
 import { boardOf, isAll, useRoute, type Go, type View } from "@/lib/route";
 import { STATUS_NAMES, recentlyDone } from "@/lib/status";
-import { cn } from "@/lib/utils";
+import { cn, counted } from "@/lib/utils";
 import { AppSidebar } from "@/components/AppSidebar";
 import { Board } from "@/components/Board";
+import { DeleteProjectDialog } from "@/components/DeleteDialogs";
 import { EpicsView, NoEpics } from "@/components/EpicsView";
 import { FilterBar } from "@/components/FilterBar";
 import { FRAMES, ItemDialog, ItemPage, ItemPanel, type Frame } from "@/components/ItemFrames";
@@ -18,6 +19,7 @@ import { EpicDialog, NewProjectDialog } from "@/components/ProjectDialogs";
 import { ProjectHeader } from "@/components/ProjectHeader";
 import { SearchDialog } from "@/components/SearchDialog";
 import { TopBar } from "@/components/TopBar";
+import { TrashView } from "@/components/TrashView";
 import { Button } from "@/components/ui/button";
 
 // Beside the view there is room for a panel; below this there is not.
@@ -35,6 +37,10 @@ const useWide = () =>
 const unsaved = () => document.querySelector("[data-item] [data-dirty]") !== null;
 const UNSAVED = "Save or cancel what you are writing first";
 
+// What a message offers to do with an item. It is done as the page is then,
+// not as it was when the message came.
+type Action = { does: "Undo" | "Open"; id: string };
+
 export function App() {
   const [meta, setMeta] = useState<Meta | null>(null);
   const [rows, setRows] = useState<Row[] | null>(null);
@@ -44,12 +50,14 @@ export function App() {
   const [newProject, setNewProject] = useState(false);
   const [newEpic, setNewEpic] = useState(false);
   const [noProject, setNoProject] = useState(""); // why the one in the address is not shown
-  const [toast, setToast] = useState<{ msg: string; error: boolean } | null>(null);
+  const [deletingProject, setDeletingProject] = useState(false);
+  const projectMenu = useRef<HTMLButtonElement>(null);
+  const [toast, setToast] = useState<{ msg: string; error: boolean; action?: Action } | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
-  const say = useCallback((msg: string, error = false) => {
-    setToast({ msg, error });
+  const say = useCallback((msg: string, error = false, action?: Action) => {
+    setToast({ msg, error, action });
     window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), error ? 8000 : 3000);
+    toastTimer.current = window.setTimeout(() => setToast(null), action ? 12000 : error ? 8000 : 3000);
   }, []);
   const [route, navigate] = useRoute((next) => {
     if ((next.item === route.item && next.view === route.view && next.project === route.project) || !document.querySelector("[data-dirty]")) return false;
@@ -209,6 +217,23 @@ export function App() {
     reload();
   };
 
+  // Restores what is in the trash, from there or right after it was deleted.
+  const restore = async (id: string) => {
+    try {
+      const { tasks } = await api.restore(id);
+      say(`Restored ${id}${tasks ? ` and its ${counted(tasks, "task")}` : ""}`, false, { does: "Open", id });
+    } catch (e) {
+      say((e as Error).message, true);
+    }
+    reload();
+  };
+  const onDeleted = ({ id, tasks, project: of }: Deleted) => {
+    if (view === "item") go(boardOf(of));
+    else go({ item: null, filters: filters.epic === id ? { ...route.filters, epic: "" } : route.filters });
+    say(`Deleted ${id}${tasks ? ` and its ${counted(tasks, "task")}` : ""}`, false, { does: "Undo", id });
+    reload();
+  };
+
   const itemProps = {
     meta,
     version,
@@ -221,6 +246,8 @@ export function App() {
     onError,
     go,
     onCreateIn: (epic: Row, title: string) => setCreating({ epic, title }),
+    onDeleted,
+    onRestore: (id: string) => void restore(id),
     wide,
     onFrame: changeFrame,
   };
@@ -250,6 +277,9 @@ export function App() {
                 name={name}
                 route={route}
                 go={go}
+                hosted={hosted}
+                menu={projectMenu}
+                onDelete={() => setDeletingProject(true)}
                 onRename={
                   hosted && current?.project
                     ? async (to) => {
@@ -277,7 +307,9 @@ export function App() {
               </div>
             ) : (
               <div className="flex min-h-0 flex-1 flex-col gap-4 px-4 pt-4 pb-4 sm:px-6">
-                {view === "epics" ? (
+                {view === "trash" ? (
+                  <TrashView key={project} project={project} projects={several} version={version} onRestore={restore} />
+                ) : view === "epics" ? (
                   <EpicsView key={project} project={project} projects={several} hosted={hosted} version={version} go={go} onNewEpic={() => setNewEpic(true)} onOpen={openItem} onError={onError} />
                 ) : (
                   <>
@@ -329,6 +361,21 @@ export function App() {
           />
         )}
 
+        {hosted && projects.some((p) => p.key === project) && (
+          <DeleteProjectDialog
+            open={deletingProject}
+            project={project}
+            name={name}
+            menu={projectMenu}
+            onOpenChange={setDeletingProject}
+            onDeleted={() => {
+              go(boardOf(ALL)); // which is then the one remembered
+              say(`Deleted the project ${name}`);
+              reload();
+            }}
+          />
+        )}
+
         {hosted && (
           <EpicDialog
             open={newEpic}
@@ -371,6 +418,21 @@ export function App() {
               className={cn("pointer-events-auto max-w-sm rounded-xl border bg-popover px-4 py-2.5 text-sm text-popover-foreground shadow-lg", toast.error && "border-destructive/50 text-destructive")}
             >
               {toast.msg}
+              {toast.action && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="-my-1 -mr-2 ml-3 text-primary"
+                  onClick={() => {
+                    const { does, id } = toast.action!;
+                    setToast(null);
+                    if (does === "Undo") void restore(id);
+                    else openItem(id);
+                  }}
+                >
+                  {toast.action.does}
+                </Button>
+              )}
             </div>
           )}
         </div>

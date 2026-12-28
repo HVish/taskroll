@@ -3,6 +3,7 @@ package db
 import (
 	"bytes"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/hvish/taskroll"
 )
@@ -350,6 +352,7 @@ type snapshot struct {
 	key, settings string
 	files         []*taskroll.File
 	archives      []archiveFile
+	last          int // the highest number given out
 }
 
 func (d *DB) snapshot(tx *sql.Tx, p project) (*snapshot, error) {
@@ -357,7 +360,15 @@ func (d *DB) snapshot(tx *sql.Tx, p project) (*snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+	hidden := map[string]map[string]bool{}
+	if err := trashed(tx, hidden); err != nil {
+		return nil, err
+	}
+	withoutRefs(c.files, hidden)
 	s := &snapshot{key: p.key, settings: p.settings, files: c.files}
+	if err := tx.QueryRow(`SELECT next - 1 FROM project WHERE id = ?`, p.id).Scan(&s.last); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(`SELECT name, line FROM archive WHERE project = ? ORDER BY id`, p.id)
 	if err != nil {
 		return nil, err
@@ -395,10 +406,7 @@ func (s *snapshot) write(dir string) error {
 		}
 	}
 	for _, a := range s.archives {
-		if err := os.MkdirAll(filepath.Join(dir, "archive"), 0o755); err != nil {
-			return err
-		}
-		if err := taskroll.WriteFileAtomic(filepath.Join(dir, "archive", a.name), []byte(strings.Join(a.lines, "\n")+"\n")); err != nil {
+		if err := a.write(dir); err != nil {
 			return err
 		}
 	}
@@ -406,7 +414,50 @@ func (s *snapshot) write(dir string) error {
 	if err != nil {
 		return err
 	}
+	if err := s.spend(p); err != nil {
+		return err
+	}
 	return p.Refresh()
+}
+
+// spend adds a line to the archive when the last number given out is in
+// nothing the export holds, as one in the trash is not. Whoever counts on from
+// the export takes the number after the highest it finds there.
+func (s *snapshot) spend(p *taskroll.Project) error {
+	last := fmt.Sprintf("%s-%d", s.key, s.last)
+	if _, _, ok := taskroll.Find(s.files, last); ok || s.last == 0 {
+		return nil
+	}
+	used, err := p.UsedIDs()
+	if err != nil {
+		return err
+	}
+	for id := range used {
+		if key, n, ok := taskroll.Keyed(id); ok && key == s.key && n >= s.last {
+			return nil
+		}
+	}
+	now := time.Now().UTC()
+	line, err := json.Marshal(taskroll.ArchiveRecord{
+		ID: last, Kind: taskroll.TypeEpic, Title: "Deleted; the number stays spent",
+		ArchivedAt: "deleted", ArchivedOn: now.Format(time.DateOnly), Source: "trash", Meta: map[string]string{},
+	})
+	if err != nil {
+		return err
+	}
+	a := archiveFile{name: fmt.Sprintf("%d-Q%d.jsonl", now.Year(), (int(now.Month())-1)/3+1)}
+	if i := slices.IndexFunc(s.archives, func(have archiveFile) bool { return have.name == a.name }); i >= 0 {
+		a = s.archives[i]
+	}
+	a.lines = append(a.lines, string(line))
+	return a.write(p.Dir)
+}
+
+func (a archiveFile) write(dir string) error {
+	if err := os.MkdirAll(filepath.Join(dir, "archive"), 0o755); err != nil {
+		return err
+	}
+	return taskroll.WriteFileAtomic(filepath.Join(dir, "archive", a.name), []byte(strings.Join(a.lines, "\n")+"\n"))
 }
 
 // Export writes a project as a tracker directory at dir, which must not

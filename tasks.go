@@ -1,6 +1,7 @@
 package taskroll
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -226,12 +227,14 @@ func (w *Writing) refs(entries []string, lenient bool) ([]string, error) {
 	for _, e := range entries {
 		e = upperRef(strings.TrimSpace(e))
 		if id, ok := KeyedRef(e); ok && w.Find != nil {
-			now, found := w.Find(id)
-			if !found && !lenient {
-				return nil, fmt.Errorf("%w; a condition in words must not start with an id", &NoItemError{id})
+			now, err := w.Find(id)
+			if none := (*NoItemError)(nil); errors.As(err, &none) {
+				err = fmt.Errorf("%w; a condition in words must not start with an id", err)
 			}
-			if found {
+			if err == nil {
 				e = now + strings.TrimPrefix(e, id)
+			} else if !lenient {
+				return nil, err
 			}
 		}
 		out = append(out, e)
@@ -371,17 +374,17 @@ func (p *Project) CreateEpic(actor string, e NewEpic) (string, error) {
 		return "", ErrNotInitialised
 	}
 	var id string
-	err = p.Store(actor).mutate(func(w *Writing) ([]*File, error) {
+	s := p.Store(actor)
+	err = s.mutate(func(w *Writing) ([]*File, error) {
 		files := w.Files
 		if p.keyed() {
 			var err error
 			if id, err = w.Next(); err != nil {
 				return nil, err
 			}
-			return []*File{{
-				Path: filepath.Join(DataDir(p.Dir), id+".jsonl"),
-				Epic: Item{ID: id, Type: TypeEpic, Schema: KeyedSchema, Title: title, Intro: b.String()},
-			}}, nil
+			epic := Item{ID: id, Type: TypeEpic, Schema: KeyedSchema, Title: title, Intro: b.String()}
+			s.Created(&epic)
+			return []*File{{Path: filepath.Join(DataDir(p.Dir), id+".jsonl"), Epic: epic}}, nil
 		}
 		for _, f := range files {
 			if f.IsEpic() && f.Epic.ID == fmt.Sprintf("epic-%d-%s", f.Number(), e.Slug) {

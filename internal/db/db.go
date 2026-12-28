@@ -44,6 +44,11 @@ const appID = 0x7461736b // "task"
 // given out and the item it leads to, so none is given out twice. ref holds
 // what depends and closes name, by id: it need not exist yet, as when one of
 // two projects that name each other is imported first.
+//
+// Version 2 adds the trash. A deletion is one item, or an epic and the tasks
+// that went with it: they keep their file and position, and with them their
+// place, and item.deletion says they are not there. An issued id with no item
+// is that of one that was deleted for good, with its project.
 var migrations = []string{`
 CREATE TABLE project (
 	id       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -88,6 +93,23 @@ CREATE TABLE archive (
 	line    TEXT NOT NULL
 ) STRICT;
 CREATE INDEX archive_project ON archive (project, id);
+`, `
+CREATE TABLE deletion (
+	id   INTEGER PRIMARY KEY AUTOINCREMENT,
+	item INTEGER NOT NULL UNIQUE REFERENCES item (id),
+	at   TEXT NOT NULL,
+	by   TEXT NOT NULL
+) STRICT;
+ALTER TABLE item ADD COLUMN deletion INTEGER REFERENCES deletion (id);
+CREATE INDEX item_deletion ON item (deletion) WHERE deletion IS NOT NULL;
+CREATE TABLE issued_2 (
+	key  TEXT PRIMARY KEY,
+	item INTEGER REFERENCES item (id)
+) STRICT, WITHOUT ROWID;
+INSERT INTO issued_2 (key, item) SELECT key, item FROM issued;
+DROP TABLE issued;
+ALTER TABLE issued_2 RENAME TO issued;
+CREATE INDEX issued_item ON issued (item);
 `}
 
 // DB is an open database. What it holds is read and changed through a View,
@@ -293,17 +315,18 @@ type contents struct {
 	items map[string]stored
 	names map[string]int64 // the files' rows
 	epics map[int64]string // the epic of each of those
+	trash map[int64]int64  // the first position in each past those the trash keeps
 }
 
 func (d *DB) load(tx *sql.Tx, p project) (*contents, error) {
 	rows, err := tx.Query(`SELECT file.id, file.name, item.id, item.position, item.key, item.open, item.record
-		FROM file LEFT JOIN item ON item.file = file.id
+		FROM file LEFT JOIN item ON item.file = file.id AND item.deletion IS NULL
 		WHERE file.project = ? ORDER BY file.id, item.position`, p.id)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	c := &contents{items: map[string]stored{}, names: map[string]int64{}, epics: map[int64]string{}}
+	c := &contents{items: map[string]stored{}, names: map[string]int64{}, epics: map[int64]string{}, trash: map[int64]int64{}}
 	var names []string
 	lines := map[string][]stored{}
 	for rows.Next() {
@@ -328,7 +351,14 @@ func (d *DB) load(tx *sql.Tx, p project) (*contents, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	gone, err := c.readTrash(tx, p)
+	if err != nil {
+		return nil, err
+	}
 	for _, name := range names {
+		if gone[c.names[name]] {
+			continue
+		}
 		f, err := d.decode(filepath.Join(taskroll.DataDir(""), name), lines[name])
 		if err != nil {
 			return nil, err
@@ -338,6 +368,26 @@ func (d *DB) load(tx *sql.Tx, p project) (*contents, error) {
 	}
 	taskroll.SortFiles(c.files)
 	return c, nil
+}
+
+// readTrash finds what the trash keeps of each file, and which files' epics are
+// in it, and with them all they hold.
+func (c *contents) readTrash(tx *sql.Tx, p project) (gone map[int64]bool, err error) {
+	rows, err := tx.Query(`SELECT file, max(position) + 1, max(record ->> '$.type' = 'epic') FROM item WHERE deletion IS NOT NULL AND project = ? GROUP BY file`, p.id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	gone = map[int64]bool{}
+	for rows.Next() {
+		var file, after int64
+		var epic bool
+		if err := rows.Scan(&file, &after, &epic); err != nil {
+			return nil, err
+		}
+		c.trash[file], gone[file] = after, epic
+	}
+	return gone, rows.Err()
 }
 
 // decode makes a file of its rows. Those that have changed since they were
@@ -416,6 +466,9 @@ func (d *DB) save(tx *sql.Tx, p project, c taskroll.Change, have *contents) erro
 			}
 			was, ok := have.items[it.ID]
 			now := stored{id: was.id, file: file, position: last + 1, open: it.Open(), record: record}
+			if !ok || was.file != file { // what the trash keeps a place for comes before it
+				now.position = max(last+1, have.trash[file])
+			}
 			if it.Type == taskroll.TypeEpic {
 				now.open = f.EpicOpen()
 			}

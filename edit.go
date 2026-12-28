@@ -107,7 +107,31 @@ func (p *Project) Edit(actor, id string, e Edit) (Item, error) {
 	return out, err
 }
 
+// taskOnly names the first thing the edit changes that an epic does not have.
+func (e Edit) taskOnly() string {
+	list := func(l ListEdit) bool { return len(l.Add)+len(l.Remove) > 0 }
+	for _, f := range []struct {
+		name  string
+		given bool
+	}{
+		{"size", e.Size != nil}, {"size note", e.SizeNote != nil}, {"description", e.Description != nil}, {"blocker mark", e.Blocker != nil},
+		{"component", e.Component != nil}, {"fields", len(e.Fields) > 0}, {"labels", list(e.Labels)}, {"dependencies", list(e.Depends)},
+		{"closes list", list(e.Closes)}, {"notes", list(e.Notes)},
+	} {
+		if f.given {
+			return f.name
+		}
+	}
+	return ""
+}
+
 func (p *Project) apply(w *Writing, e Edit, it *Item) error {
+	if it.Type == TypeEpic && p.keyed() && e.Intro == nil {
+		e.Intro, e.Description = e.Description, nil // what people call an epic's text
+	}
+	if name := e.taskOnly(); name != "" && it.Type == TypeEpic {
+		return fmt.Errorf("%s is an epic, which has no %s; that is for its tasks", it.ID, name)
+	}
 	depends, closes := e.Depends.refs(), e.Closes.refs()
 	if p.keyed() {
 		for _, l := range []struct {

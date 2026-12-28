@@ -19,7 +19,8 @@ type served struct {
 	// project and component are the ones the command is for: the flag's, else
 	// what the repository names. project is a key as it is stored.
 	project, component string
-	touched            string // the key of the project it was about, for the log
+	touched            string   // the key of the project it was about, for the log
+	detail             []string // what else the log says
 }
 
 // allProjects is what --project takes for every project at once, in any case.
@@ -91,13 +92,19 @@ func (tr *tracker) projectFlag(cmd *cobra.Command, help string) {
 
 const oneProjectHelp = "the project to use, by its key; default the repository's"
 
+// errDeleteOnBoard is the answer to a command that would delete a project. It
+// takes a person, signed in and typing the key: agents run commands with a
+// person's token.
+var errDeleteOnBoard = errors.New("a project is deleted on the board, from the menu beside its name; no command does it")
+
 func (tr *tracker) projectCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "project",
 		Short: "List, create and rename the projects on a server",
 		Long: "A server holds many projects. Each has a key, which every id in it starts with and\n" +
-			"which never changes, and a name, which can. A repository names the one it adds to in\n" +
-			taskroll.ConfigFile + "; a tracker kept in a repository's files is one project by itself.",
+			"which never changes, and a name, which can. One is deleted on the board only. A\n" +
+			"repository names the one it adds to in " + taskroll.ConfigFile + "; a tracker kept in a\n" +
+			"repository's files is one project by itself.",
 		Args: cobra.NoArgs,
 		RunE: groupRunE,
 	}
@@ -161,7 +168,12 @@ func (tr *tracker) projectCmd() *cobra.Command {
 		c.Flags().StringVar(&name, "name", "", "what people call it (required)")
 		return c
 	}
-	cmd.AddCommand(list,
+	// There is no such command. It is here to say so, whatever its flags.
+	del := &cobra.Command{
+		Use: "delete KEY", Aliases: []string{"remove", "rm"}, Hidden: true, DisableFlagParsing: true,
+		RunE: func(*cobra.Command, []string) error { return errDeleteOnBoard },
+	}
+	cmd.AddCommand(list, del,
 		write("new KEY", "Create a project",
 			"KEY is 2 to 10 letters and digits, starting with a letter; its case does not matter. A\n"+
 				"whole word is fine, such as PAYMENTS. It starts every id in\n"+

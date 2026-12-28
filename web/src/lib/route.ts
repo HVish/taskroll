@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { ALL, type Filters } from "./api";
 
-// Every address the app has is read and written here. The board, the list
-// and the epics have one each, under their project's on a shared server; the filters and the item open in the panel
-// are in the query, so a view can be linked to and survives a reload and
+// Every address the app has is read and written here. The board, the list,
+// the epics and the trash have one each, under their project's on a shared server; the filters and the item open in
+// the panel are in the query, so a view can be linked to and survives a reload and
 // Back. The server knows the same paths (isPage in internal/web/server.go)
 // and query names (viewQuery in hosted.go).
 
-export type View = "board" | "list" | "epics" | "item";
+export type View = "board" | "list" | "epics" | "trash" | "item";
 
 export interface Route {
   view: View;
@@ -18,8 +18,8 @@ export interface Route {
 
 export const NO_FILTERS: Filters = { status: "", epic: "", type: "", label: "", component: "", size: "", text: "", ready: false, blocked: false, all: false };
 
-const VIEW_PATHS = { board: "/", list: "/list", epics: "/epics" } as const;
-const PROJECT = /^\/projects\/([^/]+)(\/list|\/epics)?\/?$/;
+const VIEW_PATHS = { board: "/", list: "/list", epics: "/epics", trash: "/trash" } as const;
+const PROJECT = /^\/projects\/([^/]+)(\/list|\/epics|\/trash)?\/?$/;
 const ITEM = /^\/items\/([^/]+)\/?$/;
 const TEXT_FILTERS = ["status", "epic", "type", "label", "component", "size", "text"] as const;
 const FLAG_FILTERS = ["ready", "blocked", "all"] as const;
@@ -46,7 +46,7 @@ export function parseRoute(path: string, search: string): Route {
   for (const k of FLAG_FILTERS) filters[k] = q.get(k) === "1";
   const p = PROJECT.exec(path);
   const at = p ? (p[2] ?? "/") : path;
-  const view = at === VIEW_PATHS.list ? "list" : at === VIEW_PATHS.epics ? "epics" : "board";
+  const view = (["list", "epics", "trash"] as const).find((v) => at === VIEW_PATHS[v]) ?? "board";
   return { view, project: projectIn(p?.[1] ?? ""), item: q.get("item"), filters };
 }
 
@@ -63,6 +63,7 @@ export function hrefOf({ view, project, item, filters }: Route): string {
 
 // boardOf is a project's board, or the tracker's own.
 export const boardOf = (project: string): Route => ({ view: "board", project, item: null, filters: NO_FILTERS });
+export const trashOf = (project: string): Route => ({ ...boardOf(project), view: "trash" });
 // epicBoard is that board with the items of one epic only, done ones too.
 export const epicBoard = (project: string, epic: string): Route => ({ ...boardOf(project), filters: { ...NO_FILTERS, epic, all: true } });
 export const isAll = (project: string) => project === ALL;

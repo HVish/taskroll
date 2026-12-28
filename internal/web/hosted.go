@@ -75,11 +75,13 @@ type HostedConfig struct {
 }
 
 // Ran is what a command did: what it printed, whether it is one that changes
-// something, and the project it was about, if one.
+// something, the project it was about, if one, and what the log of changes
+// says of it beside its arguments.
 type Ran struct {
 	Output  string
 	Write   bool
 	Project string
+	Detail  []string
 }
 
 // CallbackPath is the redirect address to register with the provider.
@@ -580,7 +582,7 @@ func (h *Hosted) command(w http.ResponseWriter, r *http.Request) {
 	}
 	ran, err := h.cfg.Run(t.Account, actor, req)
 	if ran.Write {
-		h.audit.add(h.now(), auditEntry{Account: t.Account, Token: t.ID, Actor: actor, Via: "command", Project: ran.Project, Args: req.Args}, err)
+		h.audit.add(h.now(), auditEntry{Account: t.Account, Token: t.ID, Actor: actor, Via: "command", Project: ran.Project, Args: slices.Concat(req.Args, ran.Detail)}, err)
 	}
 	if err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, CommandReply{Output: ran.Output, Error: err.Error()})
