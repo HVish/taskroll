@@ -47,8 +47,12 @@ type ExchangeReply struct {
 // approvalLife is long enough for a redirect and no more.
 const approvalLife = time.Minute
 
-// maxApprovals bounds the approvals waiting, over all accounts.
-const maxApprovals = 100
+// maxApprovals bounds the approvals waiting, over all accounts, and
+// maxPending those of one, so that nobody takes every place.
+const (
+	maxApprovals = 100
+	maxPending   = 5
+)
 
 type approval struct {
 	account, actor, name, challenge string
@@ -82,12 +86,15 @@ func (h *Hosted) approve(w http.ResponseWriter, r *http.Request) {
 	}
 	s, code, now := who(r), secret(), h.now()
 	h.mu.Lock()
+	pending := 0
 	for k, a := range h.approvals {
 		if !now.Before(a.expires) {
 			delete(h.approvals, k)
+		} else if a.account == s.account {
+			pending++
 		}
 	}
-	full := len(h.approvals) >= maxApprovals
+	full := len(h.approvals) >= maxApprovals || pending >= maxPending
 	if !full {
 		h.approvals[sha256.Sum256([]byte(code))] = approval{account: s.account, actor: s.actor, name: req.Name, challenge: req.Challenge, expires: now.Add(approvalLife)}
 	}

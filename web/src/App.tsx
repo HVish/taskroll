@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ALL, ApiError, api, type Meta, type Row, type Status } from "@/lib/api";
@@ -33,6 +33,7 @@ const useWide = () =>
 
 // Text that is not saved yet, in the item on show.
 const unsaved = () => document.querySelector("[data-item] [data-dirty]") !== null;
+const UNSAVED = "Save or cancel what you are writing first";
 
 export function App() {
   const [meta, setMeta] = useState<Meta | null>(null);
@@ -43,14 +44,26 @@ export function App() {
   const [newEpic, setNewEpic] = useState(false);
   const [noProject, setNoProject] = useState(""); // why the one in the address is not shown
   const [toast, setToast] = useState<{ msg: string; error: boolean } | null>(null);
-  const [route, navigate] = useRoute();
-  const { view, item: itemId, filters } = route;
+  const toastTimer = useRef<number | undefined>(undefined);
+  const say = useCallback((msg: string, error = false) => {
+    setToast({ msg, error });
+    window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), error ? 8000 : 3000);
+  }, []);
+  const [route, navigate] = useRoute((next) => {
+    if ((next.item === route.item && next.view === route.view && next.project === route.project) || !document.querySelector("[data-dirty]")) return false;
+    say(UNSAVED, true);
+    return true;
+  });
+  const { view, item: itemId } = route;
   // The project shown: the address's, that of the item on a page of its own,
   // or the one shown last. It stays "" in a repository's own tracker.
   const [last, setLast] = useState(() => readPref("project") ?? "");
   const projects = meta?.projects ?? [];
   const hosted = meta?.hosted ?? false;
-  const itsProject = view === "item" ? projects.find((p) => itemId?.startsWith(p.key + "-"))?.key : undefined;
+  // On a server an id in an address is typed in any case; the forms compare it.
+  const filters = useMemo(() => (hosted ? { ...route.filters, epic: route.filters.epic.toUpperCase() } : route.filters), [hosted, route.filters]);
+  const itsProject = view === "item" ? projects.find((p) => itemId?.toUpperCase().startsWith(p.key + "-"))?.key : undefined;
   const project = route.project || (hosted ? (itsProject ?? last) : "");
   const loadedMeta = meta !== null;
   const [searching, setSearching] = useState(false);
@@ -61,21 +74,13 @@ export function App() {
   const wide = useWide();
   const lastView = useRef<View>("board"); // where a full page goes back to
   if (view !== "item") lastView.current = view;
-  const toastTimer = useRef<number | undefined>(undefined);
-
-  const say = useCallback((msg: string, error = false) => {
-    setToast({ msg, error });
-    window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), error ? 8000 : 3000);
-  }, []);
-
   const onError = useCallback((msg: string) => say(msg, true), [say]);
 
   // Leaving an item would drop what is being written in it, so that waits.
   const go = useCallback<Go>(
     (next, replace) => {
       if ((("item" in next && next.item !== itemId) || ("view" in next && next.view !== view)) && unsaved()) {
-        say("Save or cancel what you are writing first", true);
+        say(UNSAVED, true);
         return;
       }
       navigate(next, replace);
@@ -95,7 +100,7 @@ export function App() {
   }, [route.project]);
 
   const changeFrame = (next: Frame) => {
-    if (unsaved()) return say("Save or cancel what you are writing first", true);
+    if (unsaved()) return say(UNSAVED, true);
     if (next === "page") return go({ view: "item" });
     setFrame(next);
     if (view === "item") go({ view: lastView.current });

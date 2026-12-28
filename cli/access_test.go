@@ -248,14 +248,14 @@ func TestProjectsOverHTTP(t *testing.T) {
 		t.Error("the projects are shown to a stranger")
 	}
 	for body, want := range map[string]int{
-		`{"key":"API","name":"Interfaces","x":1}`: 400, `{"key":"api","name":"x"}`: 422, `{"key":"SHOP","name":"x"}`: 422, `{"key":"ALL","name":"x"}`: 422, `{"key":"API","name":""}`: 422,
+		`{"key":"API","name":"Interfaces","x":1}`: 400, `{"key":"a-i","name":"x"}`: 422, `{"key":"shop","name":"x"}`: 422, `{"key":"all","name":"x"}`: 422, `{"key":"SHOP","name":"x"}`: 422, `{"key":"ALL","name":"x"}`: 422, `{"key":"API","name":""}`: 422,
 		`{"key":"API","name":"` + strings.Repeat("x", 70<<10) + `"}`: 400,
 	} {
 		if status, got := post("/api/projects", body); status != want {
 			t.Errorf("%.60s: %d %s", body, status, got)
 		}
 	}
-	if status, body := post("/api/projects", `{"key":"API","name":"Interfaces"}`); status != http.StatusOK || !strings.Contains(body, `{"key":"API","name":"Interfaces"}`) {
+	if status, body := post("/api/projects", `{"key":"api","name":"Interfaces"}`); status != http.StatusOK || !strings.Contains(body, `{"key":"API","name":"Interfaces"}`) {
 		t.Fatalf("%d %s", status, body)
 	}
 	if status, body := post("/api/projects/API/rename", `{"name":"Calls & co"}`); status != http.StatusOK || !strings.Contains(get("/api/meta?project=API"), `"name":"Calls \u0026 co"`) {
@@ -263,6 +263,15 @@ func TestProjectsOverHTTP(t *testing.T) {
 	}
 	if page := get("/projects/API"); !strings.Contains(page, "<title>Calls &amp; co - taskroll</title>") {
 		t.Error("the page does not name the project")
+	}
+	// An address, an id and a key are typed in any case.
+	if page := get("/projects/aPi/list"); !strings.Contains(page, "<title>Calls &amp; co - taskroll</title>") {
+		t.Errorf("a key in lower case is not found: %s", page)
+	}
+	for _, path := range []string{"/api/items/sHoP-1", "/api/items?all=1&project=shop&epic=shop-1"} {
+		if body := get(path); !strings.Contains(body, `"SHOP-`) {
+			t.Errorf("%s: %s", path, body)
+		}
 	}
 	if status, _ := call(t, browser, http.MethodGet, at+"/projects/API/nothing", "", nil); status != http.StatusNotFound {
 		t.Errorf("no such view: %d", status)
@@ -330,7 +339,7 @@ func TestEpicsOverHTTP(t *testing.T) {
 		`{"project":"SHOP","title":""}`: 422, `{"project":"SHOP","title":" "}`: 422, `{"project":"SHOP","title":"a\nb"}`: 422, `{"project":"SHOP"}`: 422,
 		`{"project":"NOPE","title":"x"}`: 404, `{"project":"HID","title":"x"}`: 404, `{"title":"x"}`: 404,
 		`{"project":"SHOP","title":"x","intro":"Why.\n- [ ] a task"}`: 422, `{"project":"SHOP","title":"x","slug":"x"}`: 400,
-		`{"project":"SHOP","title":"` + strings.Repeat("x", 70<<10) + `"}`: 400,
+		`{"project":"SHOP","title":"` + strings.Repeat("x", 600<<10) + `"}`: 400,
 	} {
 		if status, got := post("/api/epics", body); status != want {
 			t.Errorf("%.70s: %d %s", body, status, got)

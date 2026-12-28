@@ -83,6 +83,15 @@ func (p *Project) Edit(actor, id string, e Edit) (Item, error) {
 		if err := p.CheckItem(*it); err != nil {
 			return nil, err
 		}
+		if p.keyed() && (e.Epic != "" || len(e.Depends.Add) > 0) {
+			epic := f.Epic.ID
+			if e.Epic != "" {
+				epic = strings.ToUpper(strings.TrimSuffix(e.Epic, ".md"))
+			}
+			if err := checkWaits(*it, epic); err != nil {
+				return nil, err
+			}
+		}
 		out = *it
 		if e.Epic == "" {
 			return []*File{f}, nil
@@ -125,6 +134,9 @@ func (p *Project) apply(w *Writing, e Edit, it *Item) error {
 	}
 	if e.Component != nil {
 		it.Component = *e.Component
+	}
+	if err := p.checkTyped(e.typed()...); err != nil {
+		return err
 	}
 	if e.Title != nil {
 		if err := p.CheckLineText("title", *e.Title); err != nil {
@@ -214,12 +226,44 @@ var (
 )
 
 // FormerID is the id the task a comment is on had in another project, when
-// the comment is the note of its move from there.
+// the comment is the note of its move from there. In one a move wrote, the id
+// is of the project it names.
 func FormerID(c Comment) (string, bool) {
-	if m := arrivedNote.FindStringSubmatch(c.Body); m != nil {
+	if m := arrivedNote.FindStringSubmatch(c.Body); m != nil && Prefix(m[1]) == Prefix(m[3]) && Prefix(m[1]) != Prefix(m[2]) {
 		return m[3], true
 	}
 	return "", false
+}
+
+// checkTyped refuses words that read as the note of a move, which only a move
+// writes: a merge, an import and the count of what was given out go by them.
+func (p *Project) checkTyped(texts ...string) error {
+	if !p.keyed() {
+		return nil
+	}
+	return checkTyped(texts...)
+}
+
+func checkTyped(texts ...string) error {
+	for _, s := range texts {
+		for _, re := range []*regexp.Regexp{keyedOutNote, keyedInNote, movedAwayNote, arrivedNote} {
+			if s = strings.TrimSpace(s); re.MatchString(s) {
+				return fmt.Errorf("%q reads as the note taskroll itself writes for a move; put it in other words", s)
+			}
+		}
+	}
+	return nil
+}
+
+// typed is everything in the edit that somebody wrote in words.
+func (e Edit) typed() []string {
+	out := slices.Concat(e.Depends.Add, e.Closes.Add, e.Notes.Add, slices.Collect(maps.Values(e.Fields)))
+	for _, s := range []*string{e.Title, e.SizeNote, e.Description, e.Intro} {
+		if s != nil {
+			out = append(out, *s)
+		}
+	}
+	return out
 }
 
 // WithoutProject returns a comment as somebody reads it who may not see
@@ -276,6 +320,9 @@ func (p *Project) Transfer(actor string, from *Writing, to *Project, dest *Writi
 		return fail(err)
 	}
 	if it.ID, err = dest.Next(); err != nil {
+		return fail(err)
+	}
+	if err := checkWaits(it, joined.Epic.ID); err != nil {
 		return fail(err)
 	}
 	was := here.ID

@@ -381,6 +381,23 @@ func KeyedSettings(raw []byte, key, name string) ([]byte, error) {
 	return append(out, '\n'), err
 }
 
+// ReplacementSettings checks raw as new settings for the project key, and
+// returns them as they are stored. What its ids are made of cannot change.
+func ReplacementSettings(raw []byte, key string) ([]byte, error) {
+	s, err := parseSettings(SettingsFile, raw)
+	switch {
+	case err != nil:
+		return nil, err
+	case s.Format != KeyedMajor:
+		return nil, fmt.Errorf("the format of a project on a server is %s and does not change; this says %s", KeyedFormat, s.Version())
+	case s.Key != key:
+		return nil, fmt.Errorf("the key of %s does not change; this says %s", key, s.Key)
+	case s.Name == "":
+		return nil, fmt.Errorf("a project needs a name")
+	}
+	return KeyedSettings(raw, key, "")
+}
+
 // keysNeedTheirFormat refuses a settings key newer than the format the file
 // declares. Declaring it is what lets a build that predates the key read the
 // file and warn, where it would otherwise refuse the key as unknown.

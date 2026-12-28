@@ -88,7 +88,7 @@ func (v *View) write(fn func(s *scope) error) error {
 
 func (s *scope) project(key string) (project, error) {
 	for _, p := range s.seen {
-		if p.key == strings.ToUpper(key) {
+		if p.key == taskroll.ProjectKey(key) {
 			return p, nil
 		}
 	}
@@ -105,7 +105,7 @@ func (s *scope) seesKey(key string) bool {
 
 // open makes a project whose records are read and written through the view.
 func (v *View) open(p project) (*taskroll.Project, error) {
-	out, err := taskroll.NewProject([]byte(p.settings), &records{v, p.key})
+	out, err := taskroll.NewProject([]byte(p.settings), &records{v, p.key, p.settings})
 	if err != nil {
 		return nil, fmt.Errorf("project %s: %w", p.key, err)
 	}
@@ -151,6 +151,7 @@ func (v *View) openAll(all []project) ([]*taskroll.Project, error) {
 
 // NewProject adds an empty project.
 func (v *View) NewProject(key, name string) error {
+	key = taskroll.ProjectKey(key)
 	settings, err := settingsOf(nil, key, name)
 	if err != nil {
 		return err
@@ -187,12 +188,12 @@ func settingsOf(raw []byte, key, name string) ([]byte, error) {
 	return taskroll.KeyedSettings(raw, key, name)
 }
 
-// Index reads one project, or with no key every one, for querying. It
-// returns the projects it read as well.
+// Index reads one project, or with no key, or ALL, every one, for querying.
+// It returns the projects it read as well.
 func (v *View) Index(key string) (x *taskroll.Index, in []*taskroll.Project, err error) {
 	err = v.read(func(s *scope) error {
 		from := s.seen
-		if key != "" {
+		if key != "" && taskroll.ProjectKey(key) != taskroll.AllProjects {
 			p, err := s.project(key)
 			if err != nil {
 				return err
@@ -248,7 +249,7 @@ func (v *View) On(id string, fn func(p *taskroll.Project, id string) error) erro
 				return err
 			}
 			if archived {
-				return fmt.Errorf("%s is archived", now)
+				return &taskroll.ArchivedError{ID: now}
 			}
 			for _, have := range s.seen {
 				if have.id == in {
@@ -273,12 +274,12 @@ func (v *View) On(id string, fn func(p *taskroll.Project, id string) error) erro
 // another project when the project key is another than its own.
 func (v *View) Move(actor, id, key string, e taskroll.Edit) (it taskroll.Item, err error) {
 	err = v.On(id, func(p *taskroll.Project, id string) error {
-		if strings.EqualFold(p.Settings.Key, key) {
+		if p.Settings.Key == taskroll.ProjectKey(key) {
 			it, err = p.Edit(actor, id, e)
 			return err
 		}
 		if e.Epic == "" {
-			return fmt.Errorf("name the epic in %s to move %s to", strings.ToUpper(key), id)
+			return fmt.Errorf("name the epic in %s to move %s to", taskroll.ProjectKey(key), id)
 		}
 		return v.write(func(s *scope) error {
 			it, err = s.move(actor, id, p.Settings.Key, key, e)
@@ -547,6 +548,24 @@ func (w *writing) save(c taskroll.Change) error {
 	return w.s.v.db.save(w.s.tx, w.project, c, w.have)
 }
 
+// recheck holds a change to the settings as they are now, where they changed
+// after the project was opened.
+func (w *writing) recheck(files []*taskroll.File) error {
+	bad := w.open.Unfit(files)
+	for _, f := range files {
+		for _, it := range f.Items {
+			record, err := encode(it)
+			if err != nil {
+				return err
+			}
+			if bad[it.ID] != nil && w.have.items[it.ID].record != record {
+				return bad[it.ID]
+			}
+		}
+	}
+	return nil
+}
+
 func (w *writing) restore(it *taskroll.Item) {
 	raw, ok := w.raw[it.ID]
 	if !ok {
@@ -568,8 +587,8 @@ func (w *writing) restore(it *taskroll.Item) {
 
 // records is one project's, as taskroll.Records.
 type records struct {
-	v   *View
-	key string
+	v             *View
+	key, settings string // the settings the project was opened with
 }
 
 func (r *records) Load() (files []*taskroll.File, links taskroll.Links, err error) {
@@ -602,6 +621,11 @@ func (r *records) Write(fn func(w *taskroll.Writing) (taskroll.Change, error)) e
 		c, err := fn(&w.Writing)
 		if err != nil {
 			return err
+		}
+		if r.settings != w.project.settings {
+			if err := w.recheck(c.Files); err != nil {
+				return err
+			}
 		}
 		return w.save(c)
 	})

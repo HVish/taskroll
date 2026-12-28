@@ -9,6 +9,7 @@ package taskroll
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -122,14 +123,20 @@ var (
 // plain decimal, and short enough for every reader of JSON to hold exactly.
 const keyedPattern = `[A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,14}`
 
-// CheckKey says whether key can name a project. ALL is not one: it is what
-// every project together is called.
+// AllProjects is what every project together is called, in place of a key.
+const AllProjects = "ALL"
+
+// ProjectKey is a project's key as it is stored, from one that somebody typed:
+// its case never matters. It need not be a good one; see CheckKey.
+func ProjectKey(typed string) string { return strings.ToUpper(strings.TrimSpace(typed)) }
+
+// CheckKey says whether key, as stored, can name a project.
 func CheckKey(key string) error {
 	if !keyShape.MatchString(key) {
 		return fmt.Errorf("project key %q must be 2 to 10 capital letters and digits, starting with a letter, e.g. SHOP", key)
 	}
-	if key == "ALL" {
-		return fmt.Errorf("project key ALL stands for every project; choose another")
+	if key == AllProjects {
+		return fmt.Errorf("project key %s stands for every project; choose another", AllProjects)
 	}
 	return nil
 }
@@ -303,6 +310,40 @@ func KeyedRef(ref string) (string, bool) {
 		return m[1], true
 	}
 	return "", false
+}
+
+// typedRef is keyedRef in any case, as somebody types it.
+var typedRef = regexp.MustCompile(`(?i)` + keyedRef.String())
+
+// upperRef spells the id a reference leads with as ids are stored. The words
+// after it stay as they are typed.
+func upperRef(ref string) string { return typedRef.ReplaceAllStringFunc(ref, strings.ToUpper) }
+
+// MapText returns a copy of the item with every place that can hold words
+// rewritten: text by text, and what it depends on and closes by ref. The id,
+// and what only ever holds a value of its own kind, stay. TestMapText fails
+// for a field that is neither.
+func (it Item) MapText(text, ref func(string) string) Item {
+	each := func(in []string, fn func(string) string) []string {
+		out := slices.Clone(in)
+		for i, s := range out {
+			out[i] = fn(s)
+		}
+		return out
+	}
+	for _, s := range []*string{&it.Title, &it.SizeNote, &it.Intro, &it.Outro, &it.Description} {
+		*s = text(*s)
+	}
+	it.Depends, it.Closes, it.Notes = each(it.Depends, ref), each(it.Closes, ref), each(it.Notes, text)
+	it.Fields = maps.Clone(it.Fields)
+	for k, v := range it.Fields {
+		it.Fields[k] = text(v)
+	}
+	it.Comments = slices.Clone(it.Comments)
+	for i := range it.Comments {
+		it.Comments[i].Body = text(it.Comments[i].Body)
+	}
+	return it
 }
 
 // Prefix returns the ID series of an item ID: "SEC" for "SEC-011", and ""

@@ -11,6 +11,13 @@ import { Markdown } from "./Markdown";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { ProjectIcon } from "./ProjectHeader";
 
+// keepIf keeps a dialog open that holds what has been typed: neither a click
+// outside nor Escape throws it away. Cancel and the cross do.
+export const keepIf = (typed: boolean) => {
+  const keep = (e: Event) => typed && e.preventDefault();
+  return { onInteractOutside: keep, onEscapeKeyDown: keep };
+};
+
 function Problem({ error }: { error: string }) {
   if (!error) return null;
   return (
@@ -20,8 +27,10 @@ function Problem({ error }: { error: string }) {
   );
 }
 
-// suggestKey makes a key of a name: the first letters of its words, or the
-// start of a single one, with a number when that is taken.
+const MAX_KEY = 10;
+
+// suggestKey makes a key of a name: a single word itself, or the first letters
+// of several, with a number when that is taken.
 export function suggestKey(name: string, taken: string[]): string {
   const words = name
     .normalize("NFKD")
@@ -29,11 +38,11 @@ export function suggestKey(name: string, taken: string[]): string {
     .toUpperCase()
     .split(/[^A-Z0-9]+/)
     .filter(Boolean);
-  const joined = words.length > 1 ? words.map((w) => w[0]).join("") : (words[0] ?? "").slice(0, 4);
-  const key = joined.replace(/^[0-9]+/, "").slice(0, 8);
+  const joined = words.length > 1 ? words.map((w) => w[0]).join("") : (words[0] ?? "");
+  const key = joined.replace(/^[0-9]+/, "").slice(0, MAX_KEY);
   if (key.length < 2) return "";
   for (let n = 1; ; n++) {
-    const next = n === 1 ? key : key + n;
+    const next = n === 1 ? key : key.slice(0, MAX_KEY - String(n).length) + n;
     if (!taken.includes(next) && next !== "ALL") return next;
   }
 }
@@ -71,8 +80,8 @@ export function NewProjectDialog({ open, projects, onOpenChange, onCreated }: { 
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <form onSubmit={(e) => void submit(e)} className="grid min-w-0 gap-5">
+      <DialogContent {...keepIf(name.trim() !== "")}>
+        <form onSubmit={(e) => void submit(e)} data-dirty={name.trim() !== "" || undefined} className="grid min-w-0 gap-5">
           <DialogHeader>
             <DialogTitle>Create project</DialogTitle>
             <DialogDescription>Tasks and epics are numbered by the key, as in {key || "SHOP"}-1.</DialogDescription>
@@ -83,7 +92,7 @@ export function NewProjectDialog({ open, projects, onOpenChange, onCreated }: { 
           </div>
           <div className="grid gap-1.5">
             <Label htmlFor="p-key">Key</Label>
-            <Input id="p-key" required autoComplete="off" maxLength={10} className="w-40" aria-describedby="p-key-help" value={key} onChange={(e) => setTyped(e.target.value.toUpperCase())} />
+            <Input id="p-key" required autoComplete="off" maxLength={MAX_KEY} className="w-40" aria-describedby="p-key-help" value={key} onChange={(e) => setTyped(e.target.value.toUpperCase())} />
             <p id="p-key-help" className="text-xs text-muted-foreground">
               2 to 10 letters and digits. The key cannot be changed later; the name can.
             </p>
@@ -169,7 +178,11 @@ export function EpicDialog({ open, epic, project = "", projects, onOpenChange, o
     } catch (err) {
       setError((err as Error).message);
       if (err instanceof ApiError && err.item) {
-        setFrom(read(err.item));
+        const now = read(err.item);
+        // What this person left alone goes on from what it reads now.
+        if (!newTitle) setTitle(now.title);
+        if (!newIntro) setIntro(now.intro.trim());
+        setFrom(now);
         setStale(true);
       }
     } finally {
@@ -179,11 +192,7 @@ export function EpicDialog({ open, epic, project = "", projects, onOpenChange, o
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        className="max-h-[92dvh] overflow-y-auto sm:max-w-2xl"
-        // A click outside does not throw away what has been typed.
-        onInteractOutside={(e) => dirty && e.preventDefault()}
-      >
+      <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-2xl" {...keepIf(dirty)}>
         <form onSubmit={(e) => void submit(e)} data-dirty={dirty || undefined} className="grid min-w-0 grid-cols-1 gap-5">
           <DialogHeader>
             <DialogTitle>{epic ? `Edit ${epic.id}` : "Create epic"}</DialogTitle>

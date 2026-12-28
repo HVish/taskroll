@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/hvish/taskroll"
 )
@@ -88,8 +89,8 @@ func (q editRequest) fresh(it taskroll.Item, epic string) error {
 		what  string
 		stale bool
 	}{
-		{"project", q.Project != nil && q.Project.From != keyOf(it.ID)},
-		{"epic", q.Epic != nil && q.Epic.From != epic},
+		{"project", q.Project != nil && !strings.EqualFold(q.Project.From, keyOf(it.ID))},
+		{"epic", q.Epic != nil && !strings.EqualFold(q.Epic.From, epic)},
 		{"title", q.Title != nil && q.Title.From != it.Title},
 		{"description", q.Description != nil && q.Description.From != it.Description},
 		{"description", q.Intro != nil && q.Intro.From != it.Intro},

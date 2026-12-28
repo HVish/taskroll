@@ -52,6 +52,7 @@ type Hosted struct {
 	sessions  map[[32]byte]hostedSession
 	approvals map[[32]byte]approval
 	running   chan struct{}
+	asking    chan struct{} // sign-ins the provider is being asked about
 	provider  discovery
 	now       func() time.Time
 	unlock    func()
@@ -104,8 +105,10 @@ type CommandReply struct {
 const (
 	maxCommand  = 256 << 10
 	maxRunning  = 8 // commands at once; the rest wait
+	maxAsking   = 8 // sign-ins at once; the rest wait
 	sessionLife = 7 * 24 * time.Hour
 	loginLife   = 10 * time.Minute
+	askingWait  = 10 * time.Second
 )
 
 type hostedSession struct {
@@ -157,7 +160,7 @@ func NewHosted(cfg HostedConfig) (*Hosted, error) {
 	}
 	h := &Hosted{
 		Server: &Server{projects: func(s session) Projects { return cfg.Projects(s.account) }, host: u.Host}, cfg: cfg, tokens: tokens, audit: audit,
-		loopback: u.Scheme == "http", sessions: map[[32]byte]hostedSession{}, approvals: map[[32]byte]approval{}, running: make(chan struct{}, maxRunning), now: time.Now,
+		loopback: u.Scheme == "http", sessions: map[[32]byte]hostedSession{}, approvals: map[[32]byte]approval{}, running: make(chan struct{}, maxRunning), asking: make(chan struct{}, maxAsking), now: time.Now,
 	}
 	h.changed = func(s session, project string, args []string, err error) {
 		audit.add(h.now(), auditEntry{Account: s.account, Actor: s.actor, Via: "board", Project: project, Args: args}, err)
@@ -279,7 +282,7 @@ func (h *Hosted) members(next http.Handler) http.Handler {
 				http.Error(w, "json only", http.StatusUnsupportedMediaType)
 				return
 			}
-			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+			r.Body = limited(w, r)
 		}
 		next.ServeHTTP(w, withSession(r, s))
 	})
@@ -478,6 +481,16 @@ func (h *Hosted) callback(w http.ResponseWriter, r *http.Request) {
 	p, conf, err := h.client(ctx)
 	if err != nil {
 		h.signInFailed(w, http.StatusBadGateway, "The identity provider did not answer.", err)
+		return
+	}
+	// Anybody can get this far, and each one costs the provider a request.
+	select {
+	case h.asking <- struct{}{}:
+		defer func() { <-h.asking }()
+	case <-ctx.Done():
+		return
+	case <-time.After(askingWait):
+		h.signInFailed(w, http.StatusServiceUnavailable, "Too many people are signing in at once.", errors.New("no place"))
 		return
 	}
 	account, name, err := h.identify(ctx, p, conf, q.Get("code"), a)

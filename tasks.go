@@ -2,6 +2,7 @@ package taskroll
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -127,6 +128,9 @@ func (p *Project) AddTask(actor string, t NewTask) (Item, error) {
 	if err := p.validateTask(t); err != nil {
 		return Item{}, err
 	}
+	if err := p.checkTyped(slices.Concat([]string{t.Title, t.Description}, t.Depends, t.Closes, slices.Collect(maps.Values(t.Fields)))...); err != nil {
+		return Item{}, err
+	}
 	if !p.Initialised() {
 		return Item{}, ErrNotInitialised
 	}
@@ -200,6 +204,11 @@ func (p *Project) appendTask(s *Store, f *File, t NewTask, it *Item) ([]*File, e
 	if err := it.Validate(); err != nil {
 		return nil, err
 	}
+	if p.keyed() {
+		if err := checkWaits(*it, f.Epic.ID); err != nil {
+			return nil, err
+		}
+	}
 	f.Items = append(f.Items, *it)
 	return []*File{f}, nil
 }
@@ -207,17 +216,15 @@ func (p *Project) appendTask(s *Store, f *File, t NewTask, it *Item) ([]*File, e
 var errNoComponents = fmt.Errorf("components need a tracker of format %s, such as a server's project", KeyedFormat)
 
 // refs spells references as they are stored in a tracker of format 2: by the
-// id an item goes by now. Where every project can be asked, an entry that
-// starts with an id must lead to an item. Whoever may not see one is told the
-// same as if there were none, and nothing is stored that would later show
-// them which it was. With lenient, one that leads nowhere stays as it is.
+// id an item goes by now, typed in any case. Where every project can be asked,
+// an entry that starts with an id must lead to an item. Whoever may not see
+// one is told the same as if there were none, and nothing is stored that would
+// later show them which it was. With lenient, one that leads nowhere stays as
+// it is.
 func (w *Writing) refs(entries []string, lenient bool) ([]string, error) {
 	out := make([]string, 0, len(entries))
 	for _, e := range entries {
-		e = strings.TrimSpace(e)
-		if up := strings.ToUpper(e); keyedID.MatchString(up) {
-			e = up
-		}
+		e = upperRef(strings.TrimSpace(e))
 		if id, ok := KeyedRef(e); ok && w.Find != nil {
 			now, found := w.Find(id)
 			if !found && !lenient {
@@ -230,6 +237,20 @@ func (w *Writing) refs(entries []string, lenient bool) ([]string, error) {
 		out = append(out, e)
 	}
 	return out, nil
+}
+
+// checkWaits refuses a task that would wait for itself, or for the epic it is
+// in, which is not done before the task is.
+func checkWaits(it Item, epic string) error {
+	for _, r := range it.Depends {
+		switch id, ok := KeyedRef(r); {
+		case ok && id == it.ID:
+			return fmt.Errorf("%s cannot depend on itself", it.ID)
+		case ok && id == epic:
+			return fmt.Errorf("%s cannot depend on %s, the epic it is in", it.ID, epic)
+		}
+	}
+	return nil
 }
 
 func (p *Project) taskItem(t NewTask) Item {
@@ -315,6 +336,9 @@ func (p *Project) CreateEpic(actor string, e NewEpic) (string, error) {
 	if err := checkSlug(e.Slug); err != nil {
 		return "", err
 	}
+	if err := p.checkTyped(append([]string{e.Title, e.Description}, e.Intro...)...); err != nil {
+		return "", err
+	}
 	title := strings.TrimSpace(e.Title)
 	if title == "" || strings.ContainsAny(title, "\n\r") {
 		return "", fmt.Errorf("an epic needs a one-line title")
@@ -383,6 +407,26 @@ func (p *Project) Update(actor, id string, change func(it *Item) error) (Item, e
 		}
 		return p.CheckItem(*it)
 	})
+}
+
+// Unfit are the records the settings do not allow, by id, and why. A tracker
+// can hold some, from before its settings changed.
+func (p *Project) Unfit(files []*File) map[string]error {
+	out := map[string]error{}
+	for _, f := range files {
+		for _, it := range f.Items {
+			if err := p.CheckItem(it); err != nil {
+				out[it.ID] = err
+			} else if f.IsEpic() {
+				continue
+			} else if c, ok := p.Settings.Collection(it.Type); !ok {
+				out[it.ID] = fmt.Errorf("%s: there is no collection of the type %s", it.ID, it.Type)
+			} else if have := strings.TrimSuffix(filepath.Base(f.Path), ".jsonl"); have != c.Dir {
+				out[it.ID] = fmt.Errorf("%s: it is kept in the collection %s, not %s", it.ID, have, c.Dir)
+			}
+		}
+	}
+	return out
 }
 
 // CheckItem holds one record to the settings.

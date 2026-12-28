@@ -318,12 +318,16 @@ func (tr *tracker) editCmd() *cobra.Command {
 			}{
 				{"title", &title, &e.Title}, {"size", &size, &e.Size},
 				{"size-note", &sizeNote, &e.SizeNote}, {"description", &description, &e.Description},
-				{"component", &component, &e.Component},
 			} {
 				if ch(f.flag) {
 					*f.to = f.from
 				}
 			}
+			// Elsewhere these two can be fields of the tracker's own.
+			if tr.keyed() && ch("component") {
+				e.Component = &component
+			}
+			moves := tr.served != nil && ch("project")
 			if ch("no-blocker") {
 				blocker = false
 			}
@@ -331,7 +335,7 @@ func (tr *tracker) editCmd() *cobra.Command {
 				e.Blocker = &blocker
 			}
 			for k, v := range ff.fields {
-				if ch(strings.ReplaceAll(k, "_", "-")) {
+				if ch(flagName(k)) {
 					e.Fields[k] = *v
 				}
 			}
@@ -349,7 +353,7 @@ func (tr *tracker) editCmd() *cobra.Command {
 				o := out{cmd.OutOrStdout()}
 				var it taskroll.Item
 				var err error
-				if ch("project") {
+				if moves {
 					it, err = tr.served.view.Move(tr.served.actor, id, project, e)
 				} else {
 					it, err = p.Edit(tr.actor(p.Dir), id, e)
@@ -357,7 +361,7 @@ func (tr *tracker) editCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if it.ID != id {
+				if !strings.EqualFold(it.ID, id) {
 					o.printf("%s is now %s, and is found by both\n", id, it.ID)
 				} else {
 					o.printf("updated %s\n", it.ID)
@@ -370,7 +374,6 @@ func (tr *tracker) editCmd() *cobra.Command {
 			})
 		},
 	}
-	ff = addFieldFlags(cmd, tr.editSettings(), "; empty clears it", false)
 	fl := cmd.Flags()
 	fl.StringVar(&epic, "epic", "", "move the task to this epic, e.g. epic-3-refunds")
 	if tr.keyed() {
@@ -400,6 +403,7 @@ func (tr *tracker) editCmd() *cobra.Command {
 	fl.StringSliceVar(&rmCloses, "remove-closes", nil, "")
 	fl.StringArrayVar(&addNotes, "add-note", nil, "a short note shown on the task line")
 	fl.StringArrayVar(&rmNotes, "remove-note", nil, "")
+	ff = addFieldFlags(cmd, tr.editSettings(), "; empty clears it", false)
 	return cmd
 }
 

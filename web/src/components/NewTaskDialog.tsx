@@ -11,7 +11,7 @@ import { EpicIcon } from "@/lib/epics";
 import { useProjectMeta } from "@/lib/meta";
 import { cn } from "@/lib/utils";
 import { MarkdownEditor } from "./MarkdownEditor";
-import { EpicDialog, ProjectSelect } from "./ProjectDialogs";
+import { EpicDialog, ProjectSelect, keepIf } from "./ProjectDialogs";
 
 interface Props {
   open: boolean;
@@ -109,17 +109,12 @@ export function NewTaskDialog({ open, meta: page, version, defaultProject, defau
     }
   };
 
+  const typed = [title, description, depends, component, ...Object.values(fields)].some((s) => s.trim() !== "");
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent
-          className="max-h-[92dvh] overflow-y-auto sm:max-w-2xl"
-          // A click outside does not throw away what has been typed.
-          onInteractOutside={(e) => {
-            if (title.trim() || description.trim()) e.preventDefault();
-          }}
-        >
-          <form onSubmit={submit} className="flex min-w-0 flex-col gap-5">
+        <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-2xl" {...keepIf(typed)}>
+          <form onSubmit={submit} data-dirty={typed || undefined} className="flex min-w-0 flex-col gap-5">
             <DialogHeader>
               <DialogTitle>Create task</DialogTitle>
               <DialogDescription>{keyed ? "It gets the next number of its project." : "It gets the next free number after its ID prefix."}</DialogDescription>

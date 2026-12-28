@@ -343,8 +343,8 @@ func TestSetupAndBrowserLogin(t *testing.T) {
 	// A server starts with no projects, and the repository names none yet.
 	want(t, r.tr("project", "list"), "0 project(s)")
 	want(t, r.fails("list"), ".taskroll.json", "--project KEY", "project list")
-	want(t, r.fails("project", "new", "fst", "--name", "First"), "capital letters")
-	want(t, r.tr("project", "new", "FST", "--name", "First"), "created FST")
+	want(t, r.fails("project", "new", "1st", "--name", "First"), "starting with a letter")
+	want(t, r.tr("project", "new", "fst", "--name", "First"), "created FST")
 	if err := os.WriteFile(filepath.Join(r.dir, ".taskroll.json"), []byte(`{"server":"`+server+`","project":"FST","component":"api"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}

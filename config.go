@@ -51,6 +51,7 @@ func FindConfig(start string) (root string, cfg Config, err error) {
 			if err := cfg.validate(); err != nil {
 				return "", cfg, fmt.Errorf("%s: %w", filepath.Join(dir, ConfigFile), err)
 			}
+			cfg.Project = ProjectKey(cfg.Project)
 			return dir, cfg, nil
 		}
 		if !os.IsNotExist(err) {
@@ -70,7 +71,7 @@ func (c Config) validate() error {
 			return errors.New("give dir or server, not both: a tracker has one home")
 		}
 		if c.Project != "" {
-			if err := CheckKey(c.Project); err != nil {
+			if err := CheckKey(ProjectKey(c.Project)); err != nil {
 				return err
 			}
 		}
@@ -126,7 +127,7 @@ func InitServer(root string, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	cfg.Server = origin
+	cfg.Server, cfg.Project = origin, ProjectKey(cfg.Project)
 	path := filepath.Join(root, ConfigFile)
 	if _, err := os.Stat(path); err == nil {
 		return fmt.Errorf("%s already exists", path)

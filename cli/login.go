@@ -227,7 +227,7 @@ func exchange(ctx context.Context, server, code, verifier string) (string, error
 	defer func() { _ = res.Body.Close() }()
 	var reply web.ExchangeReply
 	if err := json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&reply); err != nil {
-		return "", fmt.Errorf("%s answered %s, not as a taskroll server does", server, res.Status)
+		return "", fmt.Errorf("%s answered %s, not as a taskroll server does", server, clean(res.Status))
 	}
 	if reply.Error != "" || reply.Token == "" {
 		return "", fmt.Errorf("%s did not sign this machine in: %s", server, clean(reply.Error))

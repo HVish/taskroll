@@ -277,18 +277,27 @@ func splitCSV(raw string) []string {
 
 // fieldFlags registers a string flag per epic field and a bool flag per
 // marker in the settings, so a project's own vocabulary (phase, pilot) is
-// typed as flags without any code knowing it.
+// typed as flags without any code knowing it. The command's own flags come
+// first: a field of the same name is set with --field, a marker with --label.
 type fieldFlags struct {
 	fields  map[string]*string
 	markers map[string]*bool
+}
+
+func flagName(field string) string { return strings.ReplaceAll(field, "_", "-") }
+
+// taken reports whether a command already has a flag of that name. Cobra adds
+// help last.
+func taken(cmd *cobra.Command, name string) bool {
+	return name == "help" || cmd.Flags().Lookup(name) != nil
 }
 
 func addFieldFlags(cmd *cobra.Command, s taskroll.Settings, what string, markers bool) fieldFlags {
 	ff := fieldFlags{fields: map[string]*string{}, markers: map[string]*bool{}}
 	fl := cmd.Flags()
 	for _, f := range s.Epic.Fields {
-		name := strings.ReplaceAll(f.Key, "_", "-")
-		if fl.Lookup(name) != nil {
+		name := flagName(f.Key)
+		if taken(cmd, name) {
 			continue
 		}
 		v := new(string)
@@ -296,7 +305,7 @@ func addFieldFlags(cmd *cobra.Command, s taskroll.Settings, what string, markers
 		fl.StringVar(v, name, "", fmt.Sprintf("%s (the %q field)%s", f.Label, f.Key, what))
 	}
 	for _, m := range s.Epic.Markers {
-		if !markers || fl.Lookup(m.Label) != nil {
+		if !markers || taken(cmd, m.Label) {
 			continue
 		}
 		v := new(bool)
@@ -320,7 +329,7 @@ func (tr *tracker) addCmd() *cobra.Command {
 		Example: "  TRACKER add --epic epic-2-payments --series PAY --title 'Refunds' --size M --depends PAY-001",
 		Args:    cobra.NoArgs,
 	}
-	ff := addFieldFlags(cmd, tr.settings(), "", true)
+	var ff fieldFlags
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 		p, err := tr.writable()
 		if err != nil {
@@ -378,6 +387,7 @@ func (tr *tracker) addCmd() *cobra.Command {
 		fl.StringVar(&t.Component, "component", "", "the part of the project it is about, e.g. api; default the repository's, '' for none")
 	}
 	tr.projectFlag(cmd, oneProjectHelp)
+	ff = addFieldFlags(cmd, tr.settings(), "", true)
 	_ = cmd.MarkFlagRequired("epic")
 	_ = cmd.MarkFlagRequired("title")
 	return cmd
@@ -589,6 +599,9 @@ func (tr *tracker) burndownCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+			}
+			if tr.served != nil {
+				o.Max = maxWeeks
 			}
 			s, err := p.RenderBurndown(o)
 			if err != nil {

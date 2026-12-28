@@ -71,9 +71,9 @@ func (p *Project) Markdown() Markdown { return p.Settings.Markdown() }
 // it makes regenerates every view before the lock is released.
 func (p *Project) Store(actor string) *Store {
 	if p.Records != nil {
-		return &Store{Records: p.Records, Actor: actor, Now: p.now}
+		return &Store{Records: p.Records, Actor: actor, Now: p.now, keyed: p.keyed()}
 	}
-	return &Store{Dir: p.Dir, Actor: actor, Now: p.now, Render: p.RenderAll, next: p.nextKeyed}
+	return &Store{Dir: p.Dir, Actor: actor, Now: p.now, Render: p.RenderAll, next: p.nextKeyed, keyed: p.keyed()}
 }
 
 // Snapshot is every record, loaded once for a render or a query.

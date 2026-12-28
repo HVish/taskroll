@@ -186,13 +186,20 @@ A machine needs only the server's address, never the provider's details. `login`
 
 What belongs to a machine rather than a repository is in `~/.taskroll`: `tokens.json` for the servers it signed in to, and the server's settings where one runs. Set `TASKROLL_HOME` to keep it elsewhere.
 
-`fmt`, `index`, `upgrade`, `serve` and the merge driver are about files in a repository, so they say so and stop. To change a project's settings (sizes, fields, collections), export the projects, edit that `taskroll.json`, and import them all into a new data directory; bring `server/` along to keep the access tokens and the log.
+`fmt`, `index`, `upgrade`, `serve` and the merge driver are about files in a repository, so they say so and stop. A project's settings (sizes, fields, markers, collections) are changed where the server's data is, also while it runs:
+
+```sh
+taskroll server settings SHOP > shop.json        # print them, then edit the file
+taskroll server settings SHOP shop.json          # check them, and replace the old
+```
+
+The key and the format stay as they are. Settings that a record would no longer pass, such as a size still in use, are refused with the records named, and nothing changes.
 
 **Back up the data directory as a whole.** It holds the tasks (`taskroll.db`), the tokens' hashes (`server/tokens.json`) and the log of every change (`server/audit.jsonl`). A plain copy of a database can catch it in the middle of a write, so copy that file with `sqlite3 taskroll.db ".backup copy.db"`, which is safe while the server runs. Run it where the server runs: a container and its host may not see each other's locks.
 
 ### Projects
 
-One server holds many projects. Each has a key, such as `SHOP`, that never changes, and a name that can.
+One server holds many projects. Each has a key, such as `SHOP`, that never changes, and a name that can. A key is 2 to 10 letters and digits, starting with a letter, so a whole word will do.
 
 ```sh
 taskroll project new SHOP --name 'Web shop'      # or the + beside Projects on the board
@@ -205,10 +212,11 @@ taskroll edit SHOP-2 --project API --epic API-1  # move it
 ```
 
 - **Ids are `KEY-N`**, epics included, from one counter per project. A number is never given out twice, and there is nothing to choose, so `--id`, `--series` and `--slug` are refused.
+- **Capitals do not matter** in a key or an id you type, in a command, a link or a dependency: `shop-2` is `SHOP-2`.
 - **A task can move to another project.** It gets a new id there. The old one leads to it for good: in commands, in links and in what other tasks depend on. An epic stays where it is.
 - **A task can wait for one in any project**: `--depends API-7`. A condition in words must not begin with an id.
 - **A component** says which part of a project a task is about, for a project of several repositories. `"component": "api"` in a repository's `.taskroll.json` (`init --component api`) is given to what is added there; `--component` on `add`, `edit` and `list` sets or picks another. There is no list to keep: the ones in use are offered.
-- **Every account that may sign in sees and changes every project**, and may create one.
+- **Every account that may sign in sees and changes every project**, and may create one. If you ever need projects that some accounts cannot see, know that two things tell of them today: a former id says that its task moved, and a new project is refused a key that is taken.
 
 All of it can be done in the browser, from the first project on: the + beside "Open epics" and the Epics view create an epic, and so does Create in a project that has none yet. The pencil in the Epics view changes an epic's title and description.
 
@@ -219,11 +227,14 @@ The board of one project is at `/projects/SHOP`, and that of all together at `/p
 ```sh
 taskroll server import SHOP docs/tasks --name 'Web shop' --map ids.tsv
 taskroll server export SHOP out/tasks
+taskroll server export --all out                 # every project, in out/SHOP and so on
 ```
 
 Run both where the server's data is. Import gives every record of a repository's tracker an id of the project: each epic followed by its tasks in order, then the entries, then what is archived, so `epic-0-payments` becomes `SHOP-1` and its first task `SHOP-2`. Every mention of an old id in the records and the archive follows, and `--map` writes the pairs for what is outside them. It refuses a tracker whose text already holds one of the new ids for something else; choose another key. Before anything is kept, the new ids are mapped back and compared with the files. The tracker's `README.md` is not copied.
 
 An export is a tracker of [format 2](#compatibility), with the same ids. Put it in a repository, point `.taskroll.json` at it, and it goes on from there with every command; or import it into a server under the same key.
+
+It is a snapshot of one project, not a backup: it has no tokens and no log, and what is archived is in it only as the archive's lines, without comments or former ids. Back up the [data directory](#hosting-trackers) for that. To take several projects elsewhere use `--all`, which writes them as of one moment; between two single exports a task can move, and be in both or in neither.
 
 ## Working in parallel
 

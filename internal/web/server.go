@@ -39,6 +39,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io"
 	"io/fs"
 	"maps"
 	"net"
@@ -71,9 +72,21 @@ func (s *Server) cookieName() string {
 // csp is the policy for every response; the page adds its style nonce.
 const csp = "default-src 'none'; script-src 'self'; style-src 'self'%s; font-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
-// maxBody bounds a request body; the largest legitimate one is an edit of a
-// description, which carries the old text and the new.
-const maxBody = 64 << 10
+// maxBody bounds a request that carries the words of an item or an epic. The
+// largest is an edit of a description, with the old text and the new, each as
+// long as a command can give it. maxSmall bounds every other.
+const (
+	maxBody  = 2 * maxCommand
+	maxSmall = 64 << 10
+)
+
+func limited(w http.ResponseWriter, r *http.Request) io.ReadCloser {
+	limit := int64(maxSmall)
+	if p := r.URL.Path; strings.HasPrefix(p, "/api/items/") || p == "/api/epics" || p == "/api/tasks" {
+		limit = maxBody
+	}
+	return http.MaxBytesReader(w, r.Body, limit)
+}
 
 // Projects are what a request may read and change: one tracker, or what an
 // account may see of a database. A handler reaches the records no other way.
@@ -292,7 +305,7 @@ func (s *Server) guard(next http.Handler) http.Handler {
 				http.Error(w, "json only", http.StatusUnsupportedMediaType)
 				return
 			}
-			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+			r.Body = limited(w, r)
 		}
 		next.ServeHTTP(w, withSession(r, session{actor: s.Actor, csrf: s.token}))
 	})
@@ -342,8 +355,9 @@ func notice(w http.ResponseWriter, status int, title, body string) {
 // viewPaths are the UI's own addresses beside the board at / and the items.
 var viewPaths = []string{"/list", "/epics"}
 
-// projectPath is a view of one project, or of all of them.
-var projectPath = regexp.MustCompile(`^/projects/(all|[A-Z][A-Z0-9]{1,9})(?:/(?:list|epics))?$`)
+// projectPath is a view of one project, or of all of them. A key is typed in
+// any case, like an id.
+var projectPath = regexp.MustCompile(`^/projects/((?i:all|[A-Z][A-Z0-9]{1,9}))(?:/(?:list|epics))?$`)
 
 // isPage reports whether a path is one the application shell answers, so a
 // printed or linked URL with the token lands where it points.
@@ -470,6 +484,7 @@ func (s *Server) newProject(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
+	req.Key = taskroll.ProjectKey(req.Key)
 	err := s.of(r).NewProject(req.Key, req.Name)
 	s.note(r, req.Key, err, "project", "new", req.Key, "--name="+req.Name)
 	s.writeProject(w, r, req.Key, err)
@@ -483,7 +498,7 @@ func (s *Server) renameProject(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
-	key := r.PathValue("key")
+	key := taskroll.ProjectKey(r.PathValue("key"))
 	err := s.of(r).Rename(key, req.Name)
 	s.note(r, key, err, "project", "rename", key, "--name="+req.Name)
 	s.writeProject(w, r, key, err)
@@ -502,8 +517,17 @@ func (s *Server) writeProject(w http.ResponseWriter, r *http.Request, key string
 	writeJSON(w, http.StatusOK, ProjectInfos([]*taskroll.Project{p})[0])
 }
 
+// projectOf is the key of the project a request asks for, "" for all of them.
+func projectOf(r *http.Request) string {
+	key := taskroll.ProjectKey(r.URL.Query().Get("project"))
+	if key == taskroll.AllProjects {
+		return ""
+	}
+	return key
+}
+
 func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
-	key := r.URL.Query().Get("project")
+	key := projectOf(r)
 	x, in, err := s.of(r).Index(key)
 	if err != nil {
 		failed(w, err)
@@ -588,7 +612,7 @@ type Epic struct {
 }
 
 func (s *Server) epics(w http.ResponseWriter, r *http.Request) {
-	out, err := epicsOf(s.of(r), r.URL.Query().Get("project"))
+	out, err := epicsOf(s.of(r), projectOf(r))
 	if err != nil {
 		failed(w, err)
 		return
@@ -612,6 +636,7 @@ func (s *Server) newEpic(w http.ResponseWriter, r *http.Request) {
 		unprocessable(w, errEpicByCommand)
 		return
 	}
+	req.Project = taskroll.ProjectKey(req.Project)
 	all := s.of(r)
 	p, err := all.Project(req.Project)
 	id := ""
@@ -703,6 +728,9 @@ func readItem(all Projects, id string) (row Row, err error) {
 		if !ok {
 			return &taskroll.NoItemError{ID: id}
 		}
+		if it.Archived != "" { // an epic, of which only the heading is left
+			return &taskroll.ArchivedError{ID: id}
+		}
 		row = rowFor(in, x, it)
 		return nil
 	})
@@ -714,6 +742,8 @@ func failed(w http.ResponseWriter, err error) {
 	status := http.StatusInternalServerError
 	if noItem, noProject := (*taskroll.NoItemError)(nil), (*db.NoProjectError)(nil); errors.As(err, &noItem) || errors.As(err, &noProject) {
 		status = http.StatusNotFound
+	} else if archived := (*taskroll.ArchivedError)(nil); errors.As(err, &archived) {
+		status = http.StatusGone
 	}
 	fail(w, status, err)
 }
@@ -721,7 +751,8 @@ func failed(w http.ResponseWriter, err error) {
 // unprocessable answers a write that did not work, which is the client's to
 // fix.
 func unprocessable(w http.ResponseWriter, err error) {
-	if noProject := (*db.NoProjectError)(nil); errors.As(err, &noProject) {
+	noProject, archived := (*db.NoProjectError)(nil), (*taskroll.ArchivedError)(nil)
+	if errors.As(err, &noProject) || errors.As(err, &archived) {
 		failed(w, err)
 		return
 	}
@@ -732,7 +763,7 @@ func unprocessable(w http.ResponseWriter, err error) {
 // size and text repeat or take commas; ready, blocked and all are flags.
 func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	x, in, err := s.of(r).Index(q.Get("project"))
+	x, in, err := s.of(r).Index(projectOf(r))
 	if err != nil {
 		failed(w, err)
 		return
@@ -860,6 +891,7 @@ func (s *Server) addTask(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
+	req.Project = taskroll.ProjectKey(req.Project)
 	p, err := s.of(r).Project(req.Project)
 	var it taskroll.Item
 	if err == nil {

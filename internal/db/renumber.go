@@ -58,29 +58,13 @@ func (m *mapping) text(s string) string    { return token.ReplaceAllStringFunc(s
 func (m *mapping) rawJSON(s string) string { return jsonToken.ReplaceAllStringFunc(s, m.word) }
 
 func (m *mapping) item(it taskroll.Item) taskroll.Item {
-	refs := func(in []string) []string {
-		out := slices.Clone(in)
-		for i, r := range out {
-			if to, ok := m.ids[r]; ok {
-				out[i] = to
-			} else {
-				out[i] = m.text(r)
-			}
-		}
-		return out
-	}
 	it.ID = m.ids[it.ID]
-	it.Title, it.Description, it.SizeNote = m.text(it.Title), m.text(it.Description), m.text(it.SizeNote)
-	it.Intro, it.Outro = m.text(it.Intro), m.text(it.Outro)
-	it.Depends, it.Closes = refs(it.Depends), refs(it.Closes)
-	it.Notes, it.Comments = slices.Clone(it.Notes), slices.Clone(it.Comments)
-	for i, n := range it.Notes {
-		it.Notes[i] = m.text(n)
-	}
-	for i, c := range it.Comments {
-		it.Comments[i].Body = m.text(c.Body)
-	}
-	return it
+	return it.MapText(m.text, func(ref string) string {
+		if to, ok := m.ids[ref]; ok {
+			return to
+		}
+		return m.text(ref)
+	})
 }
 
 func (m *mapping) files(in []*taskroll.File, schema int) []*taskroll.File {
@@ -220,12 +204,11 @@ func noneTaken(src *source, to, back *mapping) error {
 	}
 	for _, f := range src.files {
 		for _, it := range f.Records() {
-			for _, text := range slices.Concat([]string{it.Title, it.Description, it.SizeNote, it.Intro, it.Outro}, it.Depends, it.Closes, it.Notes) {
+			see := func(text string) string {
 				look(it.ID, text, token)
+				return text
 			}
-			for _, c := range it.Comments {
-				look(it.ID, c.Body, token)
-			}
+			it.MapText(see, see)
 		}
 	}
 	for _, a := range src.archives {
@@ -236,8 +219,5 @@ func noneTaken(src *source, to, back *mapping) error {
 	if len(found) == 0 {
 		return nil
 	}
-	if more := len(found) - 5; more > 0 {
-		found = append(found[:5], fmt.Sprintf("and %d more", more))
-	}
-	return errors.New("the tracker already uses ids the new project would give out, for something else: " + strings.Join(found, "; ") + ". Choose another key")
+	return errors.New("the tracker already uses ids the new project would give out, for something else: " + firstOf(found) + ". Choose another key")
 }

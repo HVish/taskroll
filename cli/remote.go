@@ -157,11 +157,11 @@ func send(ctx context.Context, server, token string, command web.CommandRequest)
 	case res.StatusCode == http.StatusUnauthorized:
 		return "", fmt.Errorf("%s does not accept this token (revoked, or for another server); sign in again with: %s", server, inv("login"))
 	case decodeErr != nil:
-		return "", fmt.Errorf("%s answered %s, not as a taskroll server does", server, res.Status)
+		return "", fmt.Errorf("%s answered %s, not as a taskroll server does", server, clean(res.Status))
 	case reply.Error != "":
 		return clean(reply.Output), errors.New(clean(reply.Error))
 	case res.StatusCode != http.StatusOK:
-		return "", fmt.Errorf("%s answered %s", server, res.Status)
+		return "", fmt.Errorf("%s answered %s", server, clean(res.Status))
 	}
 	return clean(reply.Output), nil
 }

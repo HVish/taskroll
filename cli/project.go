@@ -17,12 +17,12 @@ type served struct {
 	view  *db.View // what the token's owner may see and change
 	actor string   // who that is
 	// project and component are the ones the command is for: the flag's, else
-	// what the repository names.
+	// what the repository names. project is a key as it is stored.
 	project, component string
 	touched            string // the key of the project it was about, for the log
 }
 
-// allProjects is what --project takes for every project at once.
+// allProjects is what --project takes for every project at once, in any case.
 const allProjects = "all"
 
 var errNoProject = fmt.Errorf("this repository names no project on the server: add \"project\": \"KEY\" to %s, or give --project KEY", taskroll.ConfigFile)
@@ -57,7 +57,7 @@ func (tr *tracker) on(id string, fn func(p *taskroll.Project, id string) error) 
 
 // index reads the tracker, or every project when that is asked for.
 func (tr *tracker) index() (*taskroll.Index, func(id string) *taskroll.Project, error) {
-	if s := tr.served; s != nil && s.project == allProjects {
+	if s := tr.served; s != nil && s.project == taskroll.AllProjects {
 		x, in, err := s.view.Index("")
 		return x, func(id string) *taskroll.Project {
 			for _, p := range in {
@@ -149,11 +149,12 @@ func (tr *tracker) projectCmd() *cobra.Command {
 				if name == "" {
 					return errors.New("give the project a --name")
 				}
-				tr.served.touched = args[0]
-				if err := do(v, args[0], name); err != nil {
+				key := taskroll.ProjectKey(args[0])
+				tr.served.touched = key
+				if err := do(v, key, name); err != nil {
 					return err
 				}
-				out{cmd.OutOrStdout()}.printf(done, args[0], name)
+				out{cmd.OutOrStdout()}.printf(done, key, name)
 				return nil
 			},
 		}
@@ -162,7 +163,8 @@ func (tr *tracker) projectCmd() *cobra.Command {
 	}
 	cmd.AddCommand(list,
 		write("new KEY", "Create a project",
-			"KEY is 2 to 10 capital letters and digits, starting with a letter. It starts every id in\n"+
+			"KEY is 2 to 10 letters and digits, starting with a letter; its case does not matter. A\n"+
+				"whole word is fine, such as PAYMENTS. It starts every id in\n"+
 				"the project, as in SHOP-12, and does not change afterwards.",
 			"  TRACKER project new SHOP --name 'Web shop'",
 			"created %s, %s\nto use it in a repository: "+inv("init --server URL --project KEY")+"\n", (*db.View).NewProject),

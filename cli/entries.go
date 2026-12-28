@@ -38,6 +38,7 @@ func (tr *tracker) newEntryCmd() *cobra.Command {
 		cmd.Use = "new <type>"
 	}
 	fields := map[string]*string{}
+	var setFields []string
 	fl := cmd.Flags()
 	fl.StringVar(&e.Title, "title", "", "one-line title (required)")
 	fl.StringVar(&e.Size, "size", "", "effort, for collections that keep one")
@@ -51,10 +52,17 @@ func (tr *tracker) newEntryCmd() *cobra.Command {
 		_ = fl.MarkHidden("slug")
 	}
 	tr.projectFlag(cmd, oneProjectHelp)
-	for _, key := range entryFieldKeys(s) {
+	keys := entryFieldKeys(s)
+	if tr.keyed() || slices.ContainsFunc(keys, func(k string) bool { return taken(cmd, flagName(k)) }) {
+		fl.StringArrayVar(&setFields, "field", nil, "any field, key=value, such as one whose name is another flag's")
+	}
+	for _, key := range keys {
+		if taken(cmd, flagName(key)) {
+			continue
+		}
 		v := new(string)
 		fields[key] = v
-		fl.StringVar(v, strings.ReplaceAll(key, "_", "-"), "", entryFieldHelp(s, key))
+		fl.StringVar(v, flagName(key), "", entryFieldHelp(s, key))
 	}
 	_ = cmd.MarkFlagRequired("title")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
@@ -78,6 +86,13 @@ func (tr *tracker) newEntryCmd() *cobra.Command {
 		e.Fields = map[string]string{}
 		for k, v := range fields {
 			e.Fields[k] = *v
+		}
+		for _, kv := range setFields {
+			k, v, ok := strings.Cut(kv, "=")
+			if !ok {
+				return fmt.Errorf("--field %q is not key=value", kv)
+			}
+			e.Fields[k] = v
 		}
 		it, err := p.AddEntry(tr.actor(p.Dir), e)
 		if err != nil {

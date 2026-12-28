@@ -28,6 +28,9 @@ export const APPROVE_PATH = "/approve";
 export const SIGNED_OUT_PATH = "/signed-out";
 export const itemPath = (id: string) => "/items/" + encodeURIComponent(id);
 
+// A key is typed in any case, like an id.
+const projectIn = (key: string) => (key.toLowerCase() === ALL ? ALL : key.toUpperCase());
+
 export function parseRoute(path: string, search: string): Route {
   const m = ITEM.exec(path);
   if (m) {
@@ -44,7 +47,7 @@ export function parseRoute(path: string, search: string): Route {
   const p = PROJECT.exec(path);
   const at = p ? (p[2] ?? "/") : path;
   const view = at === VIEW_PATHS.list ? "list" : at === VIEW_PATHS.epics ? "epics" : "board";
-  return { view, project: p?.[1] ?? "", item: q.get("item"), filters };
+  return { view, project: projectIn(p?.[1] ?? ""), item: q.get("item"), filters };
 }
 
 export function hrefOf({ view, project, item, filters }: Route): string {
@@ -66,15 +69,41 @@ const here = () => parseRoute(window.location.pathname, window.location.search);
 
 export type Go = (next: Partial<Route>, replace?: boolean) => void;
 
-export function useRoute(): [Route, Go] {
+// Each entry of the history that is ours holds its place in it, so that a step
+// Back that must not happen can be taken back, whichever way it went.
+const placeOf = (state: unknown): number | null => (state as { at?: number } | null)?.at ?? null;
+
+// stay is asked before Back or Forward shows another page.
+export function useRoute(stay: (next: Route) => boolean): [Route, Go] {
   const [route, setRoute] = useState<Route>(here);
   const latest = useRef(route);
+  const at = useRef(placeOf(window.history.state) ?? 0);
+  const asked = useRef(stay);
+  asked.current = stay;
   const show = useCallback((r: Route) => {
     latest.current = r;
     setRoute(r);
   }, []);
   useEffect(() => {
-    const onPop = () => show(here());
+    window.history.replaceState({ at: at.current }, "");
+    let returning = false;
+    const onPop = (e: PopStateEvent) => {
+      if (returning) {
+        returning = false;
+        return;
+      }
+      const to = placeOf(e.state);
+      if (asked.current(here())) {
+        if (to === null) window.history.pushState({ at: at.current }, "", hrefOf(latest.current));
+        else if (to !== at.current) {
+          returning = true;
+          window.history.go(at.current - to);
+        }
+        return;
+      }
+      if (to !== null) at.current = to;
+      show(here());
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, [show]);
@@ -83,7 +112,8 @@ export function useRoute(): [Route, Go] {
       const next = { ...latest.current, ...change };
       const href = hrefOf(next);
       if (href !== window.location.pathname + window.location.search) {
-        window.history[replace ? "replaceState" : "pushState"](null, "", href);
+        if (!replace) at.current++;
+        window.history[replace ? "replaceState" : "pushState"]({ at: at.current }, "", href);
       }
       show(next);
     },

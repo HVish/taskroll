@@ -292,6 +292,7 @@ type contents struct {
 	files []*taskroll.File
 	items map[string]stored
 	names map[string]int64 // the files' rows
+	epics map[int64]string // the epic of each of those
 }
 
 func (d *DB) load(tx *sql.Tx, p project) (*contents, error) {
@@ -302,7 +303,7 @@ func (d *DB) load(tx *sql.Tx, p project) (*contents, error) {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	c := &contents{items: map[string]stored{}, names: map[string]int64{}}
+	c := &contents{items: map[string]stored{}, names: map[string]int64{}, epics: map[int64]string{}}
 	var names []string
 	lines := map[string][]stored{}
 	for rows.Next() {
@@ -333,6 +334,7 @@ func (d *DB) load(tx *sql.Tx, p project) (*contents, error) {
 			return nil, err
 		}
 		c.files = append(c.files, f)
+		c.epics[c.names[name]] = f.Epic.ID
 	}
 	taskroll.SortFiles(c.files)
 	return c, nil
@@ -438,9 +440,21 @@ func (d *DB) save(tx *sql.Tx, p project, c taskroll.Change, have *contents) erro
 			}
 		}
 	}
-	// What is gone from the files is archived.
+	// What is gone from the files is archived, and must be in the archive: a
+	// change that merely lost an item is not saved.
+	archived := map[string]bool{}
+	for _, line := range c.Lines {
+		id, err := archivedID(line)
+		if err != nil {
+			return err
+		}
+		archived[id] = true
+	}
 	for key, was := range have.items {
 		if changed[was.file] && !kept[key] {
+			if !archived[key] && !archived[have.epics[was.file]] {
+				return fmt.Errorf("the change leaves %s out without archiving or moving it; nothing was saved", key)
+			}
 			if _, err := tx.Exec(`UPDATE item SET file = NULL, open = 0 WHERE id = ?`, was.id); err != nil {
 				return err
 			}

@@ -1,6 +1,7 @@
 package taskroll
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -23,13 +24,17 @@ var (
 // the note of a task that moved away. Other mentions do not count, because
 // the numbers have no end: a stray SHOP-20261231 in a description would use
 // up everything before it.
-const issuedPattern = `(^[{]"id":"|</a>[*][*]|u003e[*][*]|"body":"Moved )ID|[{,]"ID":"` + StatusDropped + `"`
+//
+// These places are looked for in the text only where the text is of another
+// branch or does not read. A person can write </a>**SHOP-9** in a description,
+// so what does read is read as what it is; see ArchivedIDs.
+const issuedPattern = `(^[{]"id":"|</a>[*][*]|u003e[*][*])ID|"body":"Moved ID to [A-Z0-9]+-[0-9]+ as [A-Z0-9]+-[0-9]+[.]"|[{,]"ID":"` + StatusDropped + `"`
 
 var issuedID = regexp.MustCompile(`(?m)` + strings.ReplaceAll(issuedPattern, "ID", "("+keyedPattern+`)\b`))
 
 func issuedIn(text string, add func(id string)) {
 	for _, m := range issuedID.FindAllStringSubmatch(text, -1) {
-		add(m[2] + m[3]) // whichever matched
+		add(m[2] + m[3] + m[4]) // whichever matched
 	}
 }
 
@@ -42,10 +47,36 @@ func (p *Project) ArchivedIDs() (map[string]bool, error) {
 	}
 	ids := map[string]bool{}
 	for _, text := range archives {
-		issuedIn(text, func(id string) { ids[id] = true })
+		for line := range strings.Lines(text) {
+			var rec ArchiveRecord
+			if err := json.Unmarshal([]byte(line), &rec); err != nil {
+				issuedIn(line, func(id string) { ids[id] = true })
+				continue
+			}
+			ids[rec.ID] = true
+			if rec.Kind != TypeEpic {
+				continue
+			}
+			for _, m := range archivedTask.FindAllStringSubmatch(rec.Body, -1) {
+				ids[m[1]] = true
+			}
+			for id, status := range rec.Meta {
+				if status == StatusDropped {
+					ids[id] = true
+				}
+			}
+		}
 	}
 	return ids, nil
 }
+
+// archivedTask is a task's line in the body of an archived epic. No line of
+// its description can start so; see epicText.
+var archivedTask = regexp.MustCompile(`(?m)^- \[[ x]\] <a id="[^"]*"></a>\*\*(` + keyedPattern + `)\*\*`)
+
+// MaxNumber is far above any number a tracker reaches by counting. One above
+// it was written by somebody, not given out.
+const MaxNumber = 1_000_000_000
 
 // UsedIDs collects every id the tracker has ever issued: every record
 // (dropped ones included, since their ids stay spent), the quarterly archive,
@@ -155,7 +186,7 @@ func (p *Project) nextKeyed(files []*File) (string, error) {
 func highestKeyed(ids map[string]bool, key string) int {
 	highest := 0
 	for id := range ids {
-		if k, n, ok := Keyed(id); ok && k == key {
+		if k, n, ok := Keyed(id); ok && k == key && n <= MaxNumber {
 			highest = max(highest, n)
 		}
 	}

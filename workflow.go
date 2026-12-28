@@ -28,7 +28,8 @@ type Store struct {
 	Records Records
 
 	// next gives out the next id in a tracker of format 2 in Dir.
-	next func(files []*File) (string, error)
+	next  func(files []*File) (string, error)
+	keyed bool // the ids are a project's key and a number
 }
 
 func (s *Store) now() time.Time {
@@ -135,6 +136,14 @@ type NoItemError struct{ ID string }
 
 func (e *NoItemError) Error() string { return "no item " + e.ID }
 
+// ArchivedError means the item ID was archived: its id stays spent, and what is
+// left of it is its line in the archive.
+type ArchivedError struct{ ID string }
+
+func (e *ArchivedError) Error() string {
+	return e.ID + " is archived; its text is in the project's archive, which an export holds"
+}
+
 // SetStatus moves an item through the workflow. Reaching done stamps the
 // ship date (day, today when empty); reaching done or dropped stamps who
 // closed it and when. Reopening clears all three, since a reopened item has
@@ -174,6 +183,11 @@ func (s *Store) Comment(id, body string) (Item, error) {
 	body = strings.TrimSpace(body)
 	if body == "" {
 		return Item{}, fmt.Errorf("a comment needs a body")
+	}
+	if s.keyed {
+		if err := checkTyped(body); err != nil {
+			return Item{}, err
+		}
 	}
 	return s.Update(id, func(it *Item) error {
 		it.Comments = append(it.Comments, Comment{Date: s.Today(), Author: s.Actor, Body: body})

@@ -128,9 +128,9 @@ func TestProjectsOverTheCommandLine(t *testing.T) {
 	api := newRepo(t)
 	api.env = shop.env
 	want(t, api.fails("init", "--project", "API"), "give its --server")
-	want(t, api.fails("init", "--server", url, "--project", "api"), "capital letters")
+	want(t, api.fails("init", "--server", url, "--project", "a-i"), "starting with a letter")
 	want(t, api.fails("init", "--server", url, "--project", "API", "--component", "A B"), "lower-case words")
-	want(t, api.tr("init", "--server", url, "--project", "API", "--component", "gateway"), "sign in with")
+	want(t, api.tr("init", "--server", url, "--project", "api", "--component", "gateway"), "sign in with")
 	want(t, api.tr("epic", "new", "--title", "Calls"), "created API-1")
 	task := id("CO-005")
 	want(t, api.tr("add", "--epic", "API-1", "--title", "Prices", "--depends", task), "**API-2**", "Component: gateway")

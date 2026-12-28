@@ -255,6 +255,9 @@ func (x *Index) match(it Item, epic string, f Filter) bool {
 		return false
 	}
 	if len(f.Epics) > 0 && !slices.ContainsFunc(f.Epics, func(e string) bool {
+		if _, _, keyed := Keyed(epic); keyed && strings.EqualFold(epic, e) {
+			return true
+		}
 		return epic == e || strings.HasPrefix(epic, e+"-")
 	}) {
 		return false

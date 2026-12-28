@@ -33,7 +33,11 @@ type Imported struct {
 // then ready, if given, sees the result and can still refuse it. dir is only
 // read.
 func (d *DB) Import(key, dir, name string, ready func(Imported) error) (res Imported, err error) {
+	key = taskroll.ProjectKey(key)
 	if err := taskroll.CheckKey(key); err != nil {
+		return res, err
+	}
+	if err := checkFiles(dir); err != nil {
 		return res, err
 	}
 	p, err := taskroll.OpenProject(dir)
@@ -79,6 +83,13 @@ func (d *DB) Import(key, dir, name string, ready func(Imported) error) (res Impo
 		return res, err
 	}
 	res.IDs = src.ids
+	was, old := p.Unfit(s.Files), map[string]string{}
+	for _, id := range src.ids {
+		old[id[1]] = id[0]
+	}
+	if err := newlyUnfit(settings, src.files, func(id string) bool { return was[id] != nil || was[old[id]] != nil }); err != nil {
+		return res, fmt.Errorf("with the new ids in place, %w", err)
+	}
 	for _, f := range src.files {
 		res.Items += len(f.Items)
 	}
@@ -124,10 +135,14 @@ func (src *source) readArchived(p *taskroll.Project) error {
 	if err != nil {
 		return err
 	}
+	highest := ""
 	for id := range used {
-		if key, n, ok := taskroll.Keyed(id); ok && key == p.Settings.Key {
-			src.last = max(src.last, n)
+		if key, n, ok := taskroll.Keyed(id); ok && key == p.Settings.Key && n > src.last {
+			src.last, highest = n, id
 		}
+	}
+	if src.last > taskroll.MaxNumber {
+		return fmt.Errorf("the tracker says it gave out %s, which no tracker reaches by counting, and the numbers after it would run out; find where it is written and correct it", highest)
 	}
 	archived, err := p.ArchivedIDs()
 	if err != nil {
@@ -138,6 +153,7 @@ func (src *source) readArchived(p *taskroll.Project) error {
 			delete(archived, it.ID)
 		}
 	}
+	maps.DeleteFunc(archived, func(id string, _ bool) bool { return taskroll.Prefix(id) != p.Settings.Key })
 	src.archived = slices.Sorted(maps.Keys(archived))
 	return nil
 }
@@ -201,13 +217,17 @@ func (d *DB) fill(tx *sql.Tx, p project, src *source) error {
 	if _, err := tx.Exec(`UPDATE project SET next = ? WHERE id = ?`, src.last+1, p.id); err != nil {
 		return err
 	}
-	// What came from another project is found by the id it had there, unless
-	// that project is here and the id with it.
+	// What came from another project is found by the id it had there. That is
+	// what a comment says, so it counts only if the id is spent and leads to
+	// nothing: one that a project here, this one included, could still give out
+	// was never this item's.
 	for _, f := range src.files {
 		for _, it := range f.Items {
 			for _, c := range it.Comments {
 				if former, ok := taskroll.FormerID(c); ok {
-					if _, err := tx.Exec(`INSERT OR IGNORE INTO issued (key, item) SELECT ?, id FROM item WHERE key = ?`, former, it.ID); err != nil {
+					key, n, _ := taskroll.Keyed(former)
+					if _, err := tx.Exec(`INSERT OR IGNORE INTO issued (key, item) SELECT ?, id FROM item WHERE key = ?
+						AND NOT EXISTS (SELECT 1 FROM project WHERE key = ? AND next <= ?)`, former, it.ID, key, n); err != nil {
 						return err
 					}
 				}
@@ -241,6 +261,51 @@ func same(want, have []*taskroll.File) error {
 type archiveFile struct {
 	name  string
 	lines []string
+}
+
+// maxFile bounds a file that is read whole, far above any tracker's.
+const maxFile = 256 << 20
+
+// checkFiles refuses a tracker directory in which something is not a plain
+// file or directory: a link would copy what it points to into the project.
+func checkFiles(dir string) error {
+	check := func(path string, wantDir bool) error {
+		st, err := os.Lstat(path)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			return nil
+		case err != nil:
+			return err
+		case wantDir && !st.IsDir():
+			return fmt.Errorf("%s is not a directory", path)
+		case !wantDir && !st.Mode().IsRegular():
+			return fmt.Errorf("%s is not a regular file", path)
+		case !wantDir && st.Size() > maxFile:
+			return fmt.Errorf("%s is larger than %d MiB", path, maxFile>>20)
+		}
+		return nil
+	}
+	if err := check(filepath.Join(dir, taskroll.SettingsFile), false); err != nil {
+		return err
+	}
+	for _, sub := range []string{taskroll.DataDir(dir), filepath.Join(dir, "archive")} {
+		if err := check(sub, true); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(sub)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		for _, e := range entries {
+			if sub == taskroll.DataDir(dir) && filepath.Ext(e.Name()) != ".jsonl" {
+				continue // which nothing reads
+			}
+			if err := check(filepath.Join(sub, e.Name()), false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // readArchives reads dir's archive. A file it would have to leave behind is
@@ -280,75 +345,60 @@ func readArchives(dir string) ([]archiveFile, error) {
 	return out, nil
 }
 
-// Export writes a project as a tracker directory at dir, which must not
-// exist: the records, the archive, the settings and every generated file, as
-// a repository would have them.
-func (d *DB) Export(key, dir string) error {
-	var settings string
-	type archived struct{ name, line string }
-	var files []*taskroll.File
-	var lines []archived
-	// One transaction, so the export is one moment's state.
-	err := d.read(func(tx *sql.Tx) error {
-		all, err := projects(tx)
-		if err != nil {
-			return err
-		}
-		i := slices.IndexFunc(all, func(p project) bool { return p.key == key })
-		if i < 0 {
-			return &NoProjectError{key}
-		}
-		settings = all[i].settings
-		c, err := d.load(tx, all[i])
-		if err != nil {
-			return err
-		}
-		files = c.files
-		rows, err := tx.Query(`SELECT name, line FROM archive WHERE project = ? ORDER BY id`, all[i].id)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var a archived
-			if err := rows.Scan(&a.name, &a.line); err != nil {
-				return err
-			}
-			lines = append(lines, a)
-		}
-		return rows.Err()
-	})
+// snapshot is all a project holds, at one moment.
+type snapshot struct {
+	key, settings string
+	files         []*taskroll.File
+	archives      []archiveFile
+}
+
+func (d *DB) snapshot(tx *sql.Tx, p project) (*snapshot, error) {
+	c, err := d.load(tx, p)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	s := &snapshot{key: p.key, settings: p.settings, files: c.files}
+	rows, err := tx.Query(`SELECT name, line FROM archive WHERE project = ? ORDER BY id`, p.id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var name, line string
+		if err := rows.Scan(&name, &line); err != nil {
+			return nil, err
+		}
+		i := slices.IndexFunc(s.archives, func(a archiveFile) bool { return a.name == name })
+		if i < 0 {
+			i, s.archives = len(s.archives), append(s.archives, archiveFile{name: name})
+		}
+		s.archives[i].lines = append(s.archives[i].lines, line)
+	}
+	return s, rows.Err()
+}
+
+// write makes the tracker directory dir, which must not exist.
+func (s *snapshot) write(dir string) error {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(taskroll.DataDir(dir), 0o755); err != nil {
 		return err
 	}
-	if err := taskroll.WriteFileAtomic(filepath.Join(dir, taskroll.SettingsFile), []byte(settings)); err != nil {
+	if err := taskroll.WriteFileAtomic(filepath.Join(dir, taskroll.SettingsFile), []byte(s.settings)); err != nil {
 		return err
 	}
-	for _, f := range files {
+	for _, f := range s.files {
 		f.Path = filepath.Join(taskroll.DataDir(dir), filepath.Base(f.Path))
 		if err := f.Save(); err != nil {
 			return err
 		}
 	}
-	for len(lines) > 0 {
-		name := lines[0].name
-		var b strings.Builder
-		for _, a := range lines {
-			if a.name == name {
-				b.WriteString(a.line + "\n")
-			}
-		}
-		lines = slices.DeleteFunc(lines, func(a archived) bool { return a.name == name })
+	for _, a := range s.archives {
 		if err := os.MkdirAll(filepath.Join(dir, "archive"), 0o755); err != nil {
 			return err
 		}
-		if err := taskroll.WriteFileAtomic(filepath.Join(dir, "archive", name), []byte(b.String())); err != nil {
+		if err := taskroll.WriteFileAtomic(filepath.Join(dir, "archive", a.name), []byte(strings.Join(a.lines, "\n")+"\n")); err != nil {
 			return err
 		}
 	}
@@ -357,4 +407,145 @@ func (d *DB) Export(key, dir string) error {
 		return err
 	}
 	return p.Refresh()
+}
+
+// Export writes a project as a tracker directory at dir, which must not
+// exist: the records, the archive, the settings and every generated file, as
+// a repository would have them.
+func (d *DB) Export(key, dir string) error {
+	var s *snapshot
+	err := d.read(func(tx *sql.Tx) error {
+		p, err := projectOf(tx, key)
+		if err != nil {
+			return err
+		}
+		s, err = d.snapshot(tx, p)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return s.write(dir)
+}
+
+// ExportAll writes every project as Export does, each to a directory of its
+// key in dir, and returns the keys. All of it is of one moment, so a task on
+// its way from one project to another is in exactly one of them.
+func (d *DB) ExportAll(dir string) ([]string, error) {
+	var all []*snapshot
+	err := d.read(func(tx *sql.Tx) error {
+		in, err := projects(tx)
+		if err != nil {
+			return err
+		}
+		for _, p := range in {
+			s, err := d.snapshot(tx, p)
+			if err != nil {
+				return err
+			}
+			all = append(all, s)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return nil, err
+	}
+	var keys []string
+	for _, s := range all {
+		if err := s.write(filepath.Join(dir, s.key)); err != nil {
+			return keys, err
+		}
+		keys = append(keys, s.key)
+	}
+	return keys, nil
+}
+
+func projectOf(tx *sql.Tx, key string) (project, error) {
+	all, err := projects(tx)
+	if err != nil {
+		return project{}, err
+	}
+	i := slices.IndexFunc(all, func(p project) bool { return p.key == taskroll.ProjectKey(key) })
+	if i < 0 {
+		return project{}, &NoProjectError{key}
+	}
+	return all[i], nil
+}
+
+// Settings returns a project's settings, as its taskroll.json would be.
+func (d *DB) Settings(key string) (raw []byte, err error) {
+	err = d.read(func(tx *sql.Tx) error {
+		p, err := projectOf(tx, key)
+		raw = []byte(p.settings)
+		return err
+	})
+	return raw, err
+}
+
+// SetSettings replaces a project's settings. It refuses them when a record
+// that the present ones allow would no longer pass.
+func (d *DB) SetSettings(key string, raw []byte) error {
+	return d.write(func(tx *sql.Tx) error {
+		p, err := projectOf(tx, key)
+		if err != nil {
+			return err
+		}
+		settings, err := taskroll.ReplacementSettings(raw, p.key)
+		if err != nil {
+			return err
+		}
+		c, err := d.load(tx, p)
+		if err != nil {
+			return err
+		}
+		was, err := unfit([]byte(p.settings), c.files)
+		if err != nil {
+			return err
+		}
+		if err := newlyUnfit(settings, c.files, func(id string) bool { return was[id] != nil }); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE project SET settings = ? WHERE id = ?`, string(settings), p.id)
+		return err
+	})
+}
+
+func unfit(settings []byte, files []*taskroll.File) (map[string]error, error) {
+	p, err := taskroll.NewProject(settings, nil)
+	if err != nil {
+		return nil, err
+	}
+	return p.Unfit(files), nil
+}
+
+// newlyUnfit names the records settings do not allow, but for those that did
+// not pass before either.
+func newlyUnfit(settings []byte, files []*taskroll.File, before func(id string) bool) error {
+	bad, err := unfit(settings, files)
+	if err != nil {
+		return err
+	}
+	var found []string
+	for _, f := range files {
+		for _, it := range f.Items {
+			if bad[it.ID] != nil && !before(it.ID) {
+				found = append(found, bad[it.ID].Error())
+			}
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%d record(s) would no longer pass the settings: %s", len(found), firstOf(found))
+}
+
+// firstOf joins the first few of a list that may be long.
+func firstOf(found []string) string {
+	if more := len(found) - 5; more > 0 {
+		found = append(found[:5:5], fmt.Sprintf("and %d more", more))
+	}
+	return strings.Join(found, "; ")
 }

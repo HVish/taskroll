@@ -6,11 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"syscall"
@@ -117,7 +119,7 @@ func serverCmd() *cobra.Command {
 		},
 	}
 	serverFlags(cmd, &flags)
-	cmd.AddCommand(serverSetupCmd(), serverImportCmd(), serverExportCmd())
+	cmd.AddCommand(serverSetupCmd(), serverImportCmd(), serverExportCmd(), serverSettingsCmd())
 	return cmd
 }
 
@@ -244,7 +246,8 @@ func serverImportCmd() *cobra.Command {
 				return err
 			}
 			// Nothing is made for an import that cannot work.
-			if err := taskroll.CheckKey(args[0]); err != nil {
+			key := taskroll.ProjectKey(args[0])
+			if err := taskroll.CheckKey(key); err != nil {
 				return err
 			}
 			if p, err := openAt(args[1]); err != nil {
@@ -269,12 +272,12 @@ func serverImportCmd() *cobra.Command {
 			if mapFile != "" {
 				ready = func(res db.Imported) error { return writeMap(mapFile, res.IDs) }
 			}
-			res, err := d.Import(args[0], args[1], name, ready)
+			res, err := d.Import(key, args[1], name, ready)
 			if err != nil {
 				return err
 			}
 			o := out{cmd.OutOrStdout()}
-			o.printf("imported %d item(s) as %s into %s\n", res.Items, args[0], filepath.Join(root, db.FileName))
+			o.printf("imported %d item(s) as %s into %s\n", res.Items, key, filepath.Join(root, db.FileName))
 			switch {
 			case len(res.IDs) == 0:
 				o.line("every item kept its id")
@@ -310,15 +313,27 @@ func writeMap(path string, ids [][2]string) error {
 
 func serverExportCmd() *cobra.Command {
 	var data string
+	var all bool
 	cmd := &cobra.Command{
-		Use:   "export KEY DIR",
-		Short: "Write a project as a tracker's files",
+		Use:   "export KEY DIR | --all DIR",
+		Short: "Write a project, or all of them, as a tracker's files",
 		Long: "Writes the project KEY to the new directory DIR as a repository keeps a tracker: the\n" +
 			"records, the archive, the settings and the generated markdown. The server may be running.\n\n" +
 			"The tracker keeps its ids and is of format 2. A repository can go on with it, and the\n" +
-			"next number after the last; it can also be imported again under the same key.",
-		Example: "  TRACKER server export SHOP docs/tasks",
-		Args:    cobra.ExactArgs(2),
+			"next number after the last; it can also be imported again under the same key.\n\n" +
+			"--all writes every project, each to a directory of its key in DIR, as they are at one\n" +
+			"moment. Take projects that share tasks this way: between two exports, a task that moves\n" +
+			"would be in both or in neither.\n\n" +
+			"An export is a snapshot of a project and not a backup: tokens and the log are not in it,\n" +
+			"and what is archived comes back only as its line in the archive. To back up, copy the\n" +
+			"data directory; see TRACKER server --help.",
+		Example: "  TRACKER server export SHOP docs/tasks\n  TRACKER server export --all out",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if all {
+				return cobra.ExactArgs(1)(cmd, args)
+			}
+			return cobra.ExactArgs(2)(cmd, args)
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			root, err := dataDir(data)
 			if err != nil {
@@ -329,10 +344,66 @@ func serverExportCmd() *cobra.Command {
 				return err
 			}
 			defer func() { _ = d.Close() }()
+			o := out{cmd.OutOrStdout()}
+			if all {
+				keys, err := d.ExportAll(args[0])
+				if err != nil {
+					return err
+				}
+				o.printf("exported %d project(s) to %s: %s\n", len(keys), args[0], strings.Join(keys, ", "))
+				return nil
+			}
 			if err := d.Export(args[0], args[1]); err != nil {
 				return err
 			}
-			out{cmd.OutOrStdout()}.printf("exported %s to %s\n", args[0], args[1])
+			o.printf("exported %s to %s\n", taskroll.ProjectKey(args[0]), args[1])
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&all, "all", false, "write every project, each to DIR/KEY")
+	cmd.Flags().StringVar(&data, "data", "", "the server's data directory; default the one set up")
+	return cmd
+}
+
+func serverSettingsCmd() *cobra.Command {
+	var data string
+	cmd := &cobra.Command{
+		Use:   "settings KEY [FILE]",
+		Short: "Print a project's settings, or replace them from a file",
+		Long: "Prints the settings of the project KEY as a " + taskroll.SettingsFile + ": its name, sizes, fields and\n" +
+			"collections. With FILE, replaces them by what FILE holds. The server may be running, and\n" +
+			"goes by the new ones from then on.\n\n" +
+			"The key and the format stay. Settings that a record would no longer pass, such as a size\n" +
+			"left out that a task has, are refused, and the records named: change those first.",
+		Example: "  TRACKER server settings SHOP > shop.json\n  TRACKER server settings SHOP shop.json",
+		Args:    cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			root, err := dataDir(data)
+			if err != nil {
+				return err
+			}
+			d, err := openDB(root)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = d.Close() }()
+			o := out{cmd.OutOrStdout()}
+			if len(args) == 1 {
+				raw, err := d.Settings(args[0])
+				if err != nil {
+					return err
+				}
+				o.printf("%s", raw)
+				return nil
+			}
+			raw, err := os.ReadFile(args[1])
+			if err != nil {
+				return err
+			}
+			if err := d.SetSettings(args[0], raw); err != nil {
+				return err
+			}
+			o.printf("replaced the settings of %s\n", taskroll.ProjectKey(args[0]))
 			return nil
 		},
 	}
@@ -520,10 +591,18 @@ func runServed(view *db.View, actor string, req web.CommandRequest) (ran web.Ran
 	ran.Write = !slices.ContainsFunc(reads, func(r []string) bool {
 		return len(args) >= len(r) && slices.Equal(args[:len(r)], r)
 	})
-	s := &served{view: view, actor: actor, project: req.Project, component: req.Component}
+	// A command that panics must not take the server's answer, or its place in
+	// the log, with it. What it had begun to write is rolled back.
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("command %q: %v\n%s", args[0], r, debug.Stack())
+			err = errors.New("the command failed on the server, which has logged why")
+		}
+	}()
+	s := &served{view: view, actor: actor, project: taskroll.ProjectKey(req.Project), component: req.Component}
 	// To edit, --project is where the task goes; to the rest, where they run.
-	if key, given := projectOf(args); given && args[0] != "edit" && key != s.project {
-		s.project, s.component = key, ""
+	if key, given := projectOf(args); given && args[0] != "edit" && taskroll.ProjectKey(key) != s.project {
+		s.project, s.component = taskroll.ProjectKey(key), ""
 	}
 	tr := &tracker{served: s}
 	config := &cobra.Command{Use: "config", Args: cobra.NoArgs, RunE: groupRunE}

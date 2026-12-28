@@ -2,6 +2,7 @@ package taskroll
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -270,6 +271,9 @@ func (p *Project) AddEntry(actor string, e NewEntry) (Item, error) {
 	}
 	if !p.Initialised() {
 		return Item{}, ErrNotInitialised
+	}
+	if err := p.checkTyped(append([]string{e.Title, e.Body}, slices.Collect(maps.Values(e.Fields))...)...); err != nil {
+		return Item{}, err
 	}
 	title := strings.TrimSpace(e.Title)
 	s := p.Store(actor)
