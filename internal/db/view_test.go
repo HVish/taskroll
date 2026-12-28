@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -519,6 +520,16 @@ func TestTenThousandItems(t *testing.T) {
 			_, err := p.Store("ana").Comment(id, "x")
 			return err
 		})
+	})
+	n := 0
+	took("a move", func() error {
+		n++ // to another place each time
+		return v.On("SHOP-500", func(p *taskroll.Project, id string) error {
+			return p.Reorder(id, taskroll.Place{After: fmt.Sprintf("SHOP-%d", 1000*n)})
+		})
+	})
+	took("new ranks for all", func() error {
+		return d.write(func(tx *sql.Tx) error { return itemsOf(d.fileOf(t, "SHOP-500")).spread(tx) })
 	})
 	took("an export", func() error { return d.Export("SHOP", filepath.Join(t.TempDir(), "x")) })
 }

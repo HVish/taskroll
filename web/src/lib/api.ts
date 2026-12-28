@@ -161,6 +161,15 @@ export interface Edit {
   depends?: Change<string[]>;
 }
 
+// Place is where an item goes in the order: at an end, or beside the
+// neighbours it is to have.
+export interface Place {
+  first?: true;
+  last?: true;
+  before?: string;
+  after?: string;
+}
+
 // ApiError carries the item as it is now when an edit was refused because
 // somebody else changed it first, and the id to restore to have back one that
 // is in the trash.
@@ -221,6 +230,7 @@ export const api = {
   epics: (project: string) => call<Epic[]>("/epics?" + of(project)),
   setStatus: (id: string, from: Status, status: Status, on?: string) => call<Row>(itemApi(id) + "/status", { from, status, on }),
   edit: (id: string, edit: Edit) => call<Row>(itemApi(id) + "/edit", edit),
+  reorder: (id: string, to: Place) => call<Row>(itemApi(id) + "/reorder", to),
   comment: (id: string, body: string) => call<Row>(itemApi(id) + "/comments", { body }),
   newEpic: (e: { project: string; title: string; intro?: string }) => call<Epic>("/epics", e),
   addTask: (t: NewTask) => call<Row>("/tasks", t),

@@ -1,0 +1,3 @@
+{"id":"SHOP-36","type":"epic","schema":2,"title":"Loyalty points","created_at":"2026-12-28T15:12:05Z","created_by":"ana","intro":"\n> Sizes: S is about a day, M two to three days, L a week. A blocker holds up the tasks that depend on it.\n\n"}
+{"id":"SHOP-37","type":"task","status":"todo","title":"Earn points","created_at":"2026-12-28T15:12:05Z","created_by":"cleo"}
+{"id":"SHOP-38","type":"task","status":"todo","title":"Spend points","depends":["SHOP-30"],"created_at":"2026-12-28T15:12:05Z","created_by":"cleo"}

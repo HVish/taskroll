@@ -58,8 +58,8 @@ func (f *File) Number() int {
 	return -1
 }
 
-// Load reads every record file under trackerDir/data: the epics ordered by
-// number, then the collections by name. A record that fails to decode or
+// Load reads every record file under trackerDir/data: the epics in their
+// order, then the collections by name. A record that fails to decode or
 // validate is reported with its file and line, since the fix is always an
 // edit at that line.
 func Load(trackerDir string) ([]*File, error) {
@@ -97,7 +97,7 @@ func load(trackerDir string, s Settings) ([]*File, error) {
 func compareFiles(a, b *File) int {
 	switch {
 	case a.IsEpic() && b.IsEpic():
-		return cmp.Compare(a.Number(), b.Number())
+		return compareEpics(a, b)
 	case a.IsEpic():
 		return -1
 	case b.IsEpic():

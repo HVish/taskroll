@@ -58,6 +58,7 @@ taskroll status PAY-001 in_progress
 taskroll done PAY-001 --on 2026-10-02        # the date it shipped
 taskroll comment PAY-002 --body 'Waiting on the PSP contract.'
 taskroll edit PAY-002 --epic epic-1-orders   # it keeps its id
+taskroll reorder PAY-004 --before PAY-003    # what comes first is done first; also --after, --first, --last
 taskroll list --ready --json                 # every read command takes --json
 taskroll show PAY-002
 taskroll velocity --weeks 8
@@ -72,7 +73,7 @@ taskroll upgrade --dry-run                   # move the tracker to the newest fo
 | Path | What it is |
 | --- | --- |
 | `taskroll.json` | The tracker's definition: sizes and the points velocity counts them at, the task-line fields and markers, the legend a new epic starts with, and the collections of entries kept beside the epics. Edit it by hand; unknown keys are refused. |
-| `data/<epic>.jsonl` | One epic per file, its record first, its tasks after it in the order they were written. The source of truth. |
+| `data/<epic>.jsonl` | One epic per file, its record first, its tasks after it in the order they were written, or [sorted](#order) into. The source of truth. |
 | `data/<collection>.jsonl` | One file per collection (debt, say), no epic record. |
 | `epics/`, `<collection>/` | Generated markdown. Never edit it; the gate fails if it differs from what the records produce. |
 | `archive/YYYY-QN.jsonl` | Closed entries and completed epics, swept at a release by `taskroll archive`. Append-only. |
@@ -225,6 +226,23 @@ taskroll edit SHOP-2 --project API --epic API-1  # move it
 All of it can be done in the browser, from the first project on: the + beside "Open epics" and the Epics view create an epic, and so does Create in a project that has none yet. An epic's title and description change where the epic is open.
 
 The board of one project is at `/projects/SHOP`, and that of all together at `/projects/all`.
+
+### Order
+
+What comes first matters most: epics in their order, and in each its tasks. The board's columns, the list, the Epics view, the sidebar and `list --ready` all follow it, and entries of no epic come after the epics.
+
+```sh
+taskroll reorder SHOP-7 --first                  # an epic, among the epics of its project
+taskroll reorder SHOP-9 --before SHOP-8          # a task, among those of its epic
+taskroll reorder SHOP-9 --after SHOP-4           # or --last
+```
+
+On the board, drag the handle at the left of an epic in the Epics view, or of a task where its epic is open. Click the handle for a menu, or use `Alt` with the up and down keys on it. Dragging a card to another column changes its status and nothing else.
+
+- **What is new goes last**, and so does a task moved from another epic or project. What comes back from the trash goes between the neighbours it had.
+- **A move names its neighbours**, not a position, so two people can sort at once. If a neighbour was deleted or moved meanwhile, nothing changes and the command says why.
+- **An export and an import keep the order.** Tasks are in the order of their lines. An epic's record has an `order` once the epics have been sorted.
+- **In a repository** `reorder` moves the task's line. Epics go by their number there; only a tracker of [format 2](#compatibility) can sort them. If two branches sort one epic differently, the merge keeps our order and stops for a person.
 
 ### Deleting
 

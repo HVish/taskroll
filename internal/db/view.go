@@ -211,6 +211,16 @@ func (v *View) Index(key string) (x *taskroll.Index, in []*taskroll.Project, err
 			}
 			files = append(files, c.files...)
 		}
+		// Of several projects, what is in no epic comes after all the epics.
+		slices.SortStableFunc(files, func(a, b *taskroll.File) int {
+			if a.IsEpic() == b.IsEpic() {
+				return 0
+			}
+			if a.IsEpic() {
+				return -1
+			}
+			return 1
+		})
 		if err := taskroll.Check(files); err != nil {
 			return err
 		}

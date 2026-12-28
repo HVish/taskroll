@@ -246,6 +246,7 @@ export function App() {
     onError,
     go,
     onCreateIn: (epic: Row, title: string) => setCreating({ epic, title }),
+    onSorted: reload,
     onDeleted,
     onRestore: (id: string) => void restore(id),
     wide,
@@ -310,7 +311,7 @@ export function App() {
                 {view === "trash" ? (
                   <TrashView key={project} project={project} projects={several} version={version} onRestore={restore} />
                 ) : view === "epics" ? (
-                  <EpicsView key={project} project={project} projects={several} hosted={hosted} version={version} go={go} onNewEpic={() => setNewEpic(true)} onOpen={openItem} onError={onError} />
+                  <EpicsView key={project} project={project} projects={several} hosted={hosted} sortable={hosted || !!current?.project} version={version} go={go} onNewEpic={() => setNewEpic(true)} onOpen={openItem} onSorted={reload} onError={onError} />
                 ) : (
                   <>
                     {current && <FilterBar meta={current} filters={filters} count={boardRows?.length} onChange={(f, replace) => go({ filters: f }, replace)} />}

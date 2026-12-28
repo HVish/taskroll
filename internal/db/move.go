@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -83,6 +84,9 @@ func (d *DB) Import(key, dir, name string, ready func(Imported) error) (res Impo
 		}
 	} else if err := src.readArchived(p); err != nil {
 		return res, err
+	}
+	for _, f := range src.files {
+		f.Epic.Order = "" // which the order of the files says, and here a rank
 	}
 	res.IDs = src.ids
 	was, old := p.Unfit(s.Files), map[string]string{}
@@ -365,6 +369,9 @@ func (d *DB) snapshot(tx *sql.Tx, p project) (*snapshot, error) {
 		return nil, err
 	}
 	withoutRefs(c.files, hidden)
+	if err := c.sayOrder(tx); err != nil {
+		return nil, err
+	}
 	s := &snapshot{key: p.key, settings: p.settings, files: c.files}
 	if err := tx.QueryRow(`SELECT next - 1 FROM project WHERE id = ?`, p.id).Scan(&s.last); err != nil {
 		return nil, err
@@ -386,6 +393,22 @@ func (d *DB) snapshot(tx *sql.Tx, p project) (*snapshot, error) {
 		s.archives[i].lines = append(s.archives[i].lines, line)
 	}
 	return s, rows.Err()
+}
+
+// sayOrder writes into the epics' records which order they are in, unless it
+// is that of their numbers, which needs no saying. The items of an epic are in
+// the order of their lines.
+func (c *contents) sayOrder(tx *sql.Tx) error {
+	epics := slices.DeleteFunc(slices.Clone(c.files), func(f *taskroll.File) bool { return !f.IsEpic() })
+	if slices.IsSortedFunc(epics, func(a, b *taskroll.File) int { return cmp.Compare(a.Number(), b.Number()) }) {
+		return nil
+	}
+	for _, f := range epics {
+		if err := tx.QueryRow(`SELECT rank FROM file WHERE id = ?`, c.names[filepath.Base(f.Path)]).Scan(&f.Epic.Order); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // write makes the tracker directory dir, which must not exist.

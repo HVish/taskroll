@@ -199,7 +199,7 @@ func TestDeniedProjectOverHTTP(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"list", "--project", "?"}, {"add", "--project", "?", "--epic", "?-1", "--title", "x"}, {"epic", "new", "--project", "?", "--title", "x"},
-		{"show", "?-2"}, {"done", "?-2"}, {"edit", "?-2", "--title", "x"}, {"comment", "?-2", "--body", "x"}, {"list", "--depends-on", "?-2"},
+		{"show", "?-2"}, {"done", "?-2"}, {"edit", "?-2", "--title", "x"}, {"comment", "?-2", "--body", "x"}, {"reorder", "?-2", "--first"}, {"reorder", "SHOP-2", "--before", "?-2"}, {"reorder", "SHOP-1", "--after", "?-1"}, {"list", "--depends-on", "?-2"},
 		{"edit", "SHOP-3", "--project", "?", "--epic", "?-1"}, {"edit", "SHOP-3", "--add-depends", "?-2"}, {"edit", "SHOP-2", "--remove-depends", "?-2"}, {"project", "rename", "?", "--name", "x"},
 		{"delete", "?-2"}, {"delete", "?-1", "--with-tasks"}, {"restore", "?-5"}, {"show", "?-5"}, {"trash", "--project", "?"}, {"delete", "?"}, {"project", "delete", "?"},
 		{"config", "show", "--project", "?"}, {"archive", "--project", "?"}, {"burndown", "--project", "?"}, {"velocity", "--project", "?"},
@@ -437,7 +437,7 @@ func TestEpicWithItsItemsOverHTTP(t *testing.T) {
 		}
 	}
 	for _, id := range []string{"HID-1", "hid-1"} {
-		for path, body := range map[string]string{"": "", "/comments": `{"body":"x"}`, "/edit": `{"title":{"from":"Concealed epic","to":"x"}}`} {
+		for path, body := range map[string]string{"": "", "/comments": `{"body":"x"}`, "/edit": `{"title":{"from":"Concealed epic","to":"x"}}`, "/reorder": `{"first":true}`} {
 			method, header := http.MethodPost, write
 			if path == "" {
 				method, header = http.MethodGet, nil
