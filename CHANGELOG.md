@@ -5,7 +5,10 @@
 Format 1.2, record schema 1. A tracker kept in its repository is unchanged. A repository that names a server needs this release on every machine: earlier ones stop on its `.taskroll.json` with an unknown `server` key.
 
 - `taskroll server` hosts a tracker for several people and machines: the board with OpenID Connect sign-in for the accounts listed, access tokens for the commands, a link per item (`/PAY-001`) and a log of every change. See "Hosting a tracker" in the README.
-- `"server"` in `.taskroll.json`, written by `init --server`, says the tracker is on a server. The commands then run there, with the same flags and output. `login` and `logout` keep and forget its access token.
+- `"server"` in `.taskroll.json`, written by `init --server`, says the tracker is on a server. The commands then run there, with the same flags and output.
+- `taskroll login` signs a machine in through the browser and gives it an access token of its own; `--paste` takes one made on the board. `logout` forgets it.
+- `taskroll server setup` writes the server's settings, any OpenID Connect provider's among them, to `~/.taskroll` (or `TASKROLL_HOME`).
+- Releases carry binaries for macOS and Linux with their checksums.
 - `Dockerfile` builds the server as an image.
 - Built with Go 1.26.12, which fixes GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http`.
 - Go API: `Config.Server`, `ServerURL`, `InitServer` and `Project.Link`. A host that reads `Config.Dir` itself must expect it to be empty when `Server` is set.

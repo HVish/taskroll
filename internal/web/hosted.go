@@ -48,6 +48,7 @@ type Hosted struct {
 	loopback  bool // plain http on this machine, for development and tests
 	mu        sync.Mutex
 	sessions  map[[32]byte]hostedSession
+	approvals map[[32]byte]approval
 	providers struct {
 		sync.Mutex
 		p *oidc.Provider
@@ -61,7 +62,7 @@ type HostedConfig struct {
 	Issuer       string
 	ClientID     string
 	ClientSecret string
-	Accounts     []string // provider account ids ("sub") that get in
+	Accounts     []string // provider account ids ("sub") that get in; none means nobody does
 	State        string   // directory for the tokens and the log of changes
 	Open         func() (*taskroll.Project, error)
 	// Run runs one command as actor and returns what it printed and whether
@@ -112,18 +113,14 @@ func NewHosted(cfg HostedConfig) (*Hosted, error) {
 	if err != nil {
 		return nil, err
 	}
-	issuer, err := url.Parse(cfg.Issuer)
-	if err != nil {
+	if err := issuerURL(cfg.Issuer); err != nil {
 		return nil, err
-	}
-	if _, err := taskroll.ServerURL(issuer.Scheme + "://" + issuer.Host); err != nil {
-		return nil, fmt.Errorf("issuer: %w", err)
 	}
 	if cfg.ClientID == "" || cfg.ClientSecret == "" {
 		return nil, errors.New("the client id and secret must not be empty")
 	}
-	if len(cfg.Accounts) == 0 || slices.Contains(cfg.Accounts, "") {
-		return nil, errors.New("give the id of every account that may sign in")
+	if slices.Contains(cfg.Accounts, "") {
+		return nil, errors.New("an account's id must not be empty")
 	}
 	tokens, err := openTokens(cfg.State)
 	if err != nil {
@@ -135,10 +132,23 @@ func NewHosted(cfg HostedConfig) (*Hosted, error) {
 	}
 	h := &Hosted{
 		Server: &Server{Open: cfg.Open, host: u.Host}, cfg: cfg, tokens: tokens, audit: audit,
-		loopback: u.Scheme == "http", sessions: map[[32]byte]hostedSession{}, now: time.Now,
+		loopback: u.Scheme == "http", sessions: map[[32]byte]hostedSession{}, approvals: map[[32]byte]approval{}, now: time.Now,
 	}
 	h.changed = func(actor string, args []string, err error) { audit.add(h.now(), actor, "board", args, err) }
 	return h, nil
+}
+
+// issuerURL checks an issuer as a server's address is checked, but for the
+// path some providers have.
+func issuerURL(issuer string) error {
+	u, err := url.Parse(issuer)
+	if err != nil {
+		return err
+	}
+	if _, err := taskroll.ServerURL(u.Scheme + "://" + u.Host); err != nil {
+		return fmt.Errorf("issuer: %w", err)
+	}
+	return nil
 }
 
 // Serve runs until ctx ends, then lets the requests in progress finish.
@@ -172,6 +182,8 @@ func (h *Hosted) Handler() http.Handler {
 	in.HandleFunc("POST /api/tokens", h.createToken)
 	in.HandleFunc("POST /api/tokens/{id}/revoke", h.revokeToken)
 	in.HandleFunc("POST /api/logout", h.logout)
+	in.HandleFunc("GET "+ApprovePath, h.page)
+	in.HandleFunc("POST /api/approve", h.approve)
 	member := h.members(in)
 
 	mux := http.NewServeMux()
@@ -183,6 +195,7 @@ func (h *Hosted) Handler() http.Handler {
 		notice(w, http.StatusOK, "You are signed out", `<p><a href="/">Sign in again</a></p>`)
 	})
 	mux.HandleFunc("POST "+CommandPath, h.command)
+	mux.HandleFunc("POST "+ExchangePath, h.exchange)
 	// The short link: /PAY-001 opens the item, whoever asks and whether or
 	// not it exists, so the redirect tells a stranger nothing.
 	mux.HandleFunc("GET /{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -218,8 +231,8 @@ func (h *Hosted) members(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s, ok := h.sessionOf(r)
 		if !ok {
-			if r.Method == http.MethodGet && isPage(r.URL.Path) {
-				http.Redirect(w, r, "/login?to="+url.QueryEscape(r.URL.Path), http.StatusSeeOther)
+			if to := returnTo(r.URL.RequestURI()); r.Method == http.MethodGet && to != "" {
+				http.Redirect(w, r, "/login?to="+url.QueryEscape(to), http.StatusSeeOther)
 				return
 			}
 			fail(w, http.StatusUnauthorized, errors.New("your session has ended; reload the page to sign in again"))
@@ -291,6 +304,22 @@ func (h *Hosted) logout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, struct{}{})
 }
 
+// returnTo is where a sign-in may lead: one of the server's own pages, built
+// anew from its parts so that nothing else survives, or "".
+func returnTo(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || len(raw) > 1000 || u.Host != "" || u.Scheme != "" {
+		return ""
+	}
+	if u.Path == ApprovePath {
+		return (&url.URL{Path: ApprovePath, RawQuery: u.Query().Encode()}).String()
+	}
+	if !isPage(u.Path) {
+		return ""
+	}
+	return (&url.URL{Path: u.Path}).EscapedPath()
+}
+
 // attempt is one sign-in in progress. It travels in the browser's own
 // cookie, so the server keeps nothing for a stranger, and an answer from the
 // provider only counts in the browser that asked.
@@ -332,7 +361,7 @@ func (h *Hosted) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a := attempt{State: secret(), Nonce: secret(), Verifier: oauth2.GenerateVerifier(), To: "/"}
-	if to := r.URL.Query().Get("to"); isPage(to) && len(to) < 200 {
+	if to := returnTo(r.URL.Query().Get("to")); to != "" {
 		a.To = to
 	}
 	raw, err := json.Marshal(a)
@@ -392,9 +421,9 @@ func (h *Hosted) callback(w http.ResponseWriter, r *http.Request) {
 	h.mu.Unlock()
 	h.audit.add(now, name, "board", []string{"sign-in"}, nil)
 	http.SetCookie(w, h.cookie("session", id, sessionLife))
-	to := "/"
-	if isPage(a.To) {
-		to = (&url.URL{Path: a.To}).EscapedPath()
+	to := returnTo(a.To)
+	if to == "" {
+		to = "/"
 	}
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
@@ -472,7 +501,7 @@ func (h *Hosted) createToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := who(r)
-	raw, t, err := h.tokens.create(s.account, s.actor, req.Name, h.now())
+	raw, t, err := h.tokens.create(s.account, s.actor, req.Name, false, h.now())
 	if err != nil {
 		fail(w, http.StatusUnprocessableEntity, err)
 		return

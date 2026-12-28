@@ -129,5 +129,6 @@ export const api = {
   logout: () => call<object>("/api/logout", {}),
   tokens: () => call<AccessToken[]>("/api/tokens"),
   createToken: (name: string) => call<AccessToken & { token: string }>("/api/tokens", { name }),
+  approve: (a: { port: number; state: string; challenge: string; name: string }) => call<{ redirect: string }>("/api/approve", a),
   revokeToken: (id: string) => call<AccessToken>("/api/tokens/" + encodeURIComponent(id) + "/revoke", {}),
 };

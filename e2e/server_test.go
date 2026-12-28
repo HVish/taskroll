@@ -1,11 +1,15 @@
 package e2e
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +18,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/hvish/taskroll/internal/oidctest"
 )
 
 const testToken = "taskroll_test-token"
@@ -64,7 +70,7 @@ func servedDemo(t *testing.T) (server *repo, client *repo, url string) {
 	}
 	client = newRepo(t)
 	home := t.TempDir()
-	client.env = append(client.env, "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "TASKROLL_TOKEN=", "TASKROLL_SERVER=")
+	client.env = append(client.env, "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "TASKROLL_TOKEN=", "TASKROLL_SERVER=", "TASKROLL_HOME=")
 	client.tr("init", "--server", url)
 	return server, client, url
 }
@@ -205,4 +211,130 @@ func TestConfigNamesOneHome(t *testing.T) {
 		}
 		want(t, r.fails("list"), says)
 	}
+}
+
+// From nothing: setup writes the settings, the server runs on them, a person
+// signs in with the provider and approves the machine, and commands run.
+func TestSetupAndBrowserLogin(t *testing.T) {
+	idp := oidctest.New(t)
+	r := newRepo(t)
+	home := filepath.Join(t.TempDir(), "taskroll-home")
+	r.env = append(r.env, "TASKROLL_HOME="+home, "TASKROLL_TOKEN=", "TASKROLL_SERVER=")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	server := "http://" + addr
+	secret := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(secret, []byte("s3cret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want(t, r.fails("server"), "server setup")
+	want(t, r.fails("server", "setup", "--url", server), "give --issuer")
+	want(t, r.fails("server", "setup", "--url", server, "--issuer", "http://127.0.0.1:1", "--client-id", "x"), "does not answer as an OpenID Connect provider")
+	want(t, r.tr("server", "setup", "--url", server, "--listen", addr, "--issuer", idp.URL, "--client-id", "taskroll-client", "--client-secret-file", secret),
+		"made an empty tracker", server+"/login/callback", "nobody may sign in yet")
+	want(t, r.tr("server", "setup", "--account", "7"), "wrote "+filepath.Join(home, "server.json"))
+	settings, err := os.ReadFile(filepath.Join(home, "server.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want(t, string(settings), `"issuer": "`+idp.URL+`"`, `"client_id": "taskroll-client"`, `"7"`)
+	if strings.Contains(string(settings), "s3cret") {
+		t.Error("the settings hold the client secret")
+	}
+
+	c := exec.Command(bin, "server")
+	c.Dir, c.Env, c.Stderr = r.dir, r.env, os.Stderr
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Process.Signal(syscall.SIGTERM); _ = c.Wait() })
+	for i := 0; ; i++ {
+		if res, err := http.Get(server + "/healthz"); err == nil {
+			_ = res.Body.Close()
+			break
+		} else if i > 100 {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	r.tr("init", "--server", server)
+	login := exec.Command(bin, "login", "--no-browser", "--name", "test machine")
+	login.Dir, login.Env = r.dir, r.env
+	stdout := &strings.Builder{}
+	login.Stdout = stdout
+	stderr, err := login.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := login.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var address string
+	for sc := bufio.NewScanner(stderr); address == "" && sc.Scan(); {
+		if line := strings.TrimSpace(sc.Text()); strings.HasPrefix(line, server) {
+			address = line
+		}
+	}
+	// What the browser does: sign in, press Approve, follow the answer.
+	jar, _ := cookiejar.New(nil)
+	browser := &http.Client{Jar: jar}
+	page := fetch(t, browser, address)
+	_, rest, _ := strings.Cut(page, `name="taskroll-token" content="`)
+	csrf, _, _ := strings.Cut(rest, `"`)
+	at, err := url.Parse(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := at.Query()
+	body := fmt.Sprintf(`{"port":%s,"state":%q,"challenge":%q,"name":%q}`, q.Get("port"), q.Get("state"), q.Get("challenge"), q.Get("name"))
+	req, _ := http.NewRequest(http.MethodPost, server+"/api/approve", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", server)
+	req.Header.Set("X-Taskroll-Token", csrf)
+	res, err := browser.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply struct{ Redirect string }
+	err = json.NewDecoder(res.Body).Decode(&reply)
+	_ = res.Body.Close()
+	if err != nil || reply.Redirect == "" {
+		t.Fatalf("approve: %s %v", res.Status, err)
+	}
+	// A stranger's guess at the port does not end the wait.
+	if res, err := http.Get("http://127.0.0.1:" + q.Get("port") + "/?code=x&state=wrong"); err != nil || res.StatusCode != http.StatusNotFound {
+		t.Errorf("a wrong state: %v", err)
+	} else {
+		_ = res.Body.Close()
+	}
+	want(t, fetch(t, browser, reply.Redirect), "go back to the terminal")
+	if err := login.Wait(); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	want(t, stdout.String(), "signed in to "+server+" as robin (test machine)")
+	if fi, err := os.Stat(filepath.Join(home, "tokens.json")); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("tokens.json: %v", err)
+	}
+	r.tr("epic", "new", "--slug", "first", "--title", "First")
+	r.tr("add", "--epic", "epic-0-first", "--id", "FST-001", "--title", "It works")
+	want(t, r.tr("show", "FST-001"), "It works", server+"/FST-001")
+}
+
+func fetch(t *testing.T, c *http.Client, address string) string {
+	t.Helper()
+	res, err := c.Get(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	var b strings.Builder
+	if _, err := bufio.NewReader(res.Body).WriteTo(&b); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
 }

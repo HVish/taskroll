@@ -1,14 +1,10 @@
 package web
 
 import (
-	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"io"
-	"math/big"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -18,70 +14,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/oauth2"
+
+	"github.com/hvish/taskroll/internal/oidctest"
 )
 
-// provider is an OpenID Connect provider that signs in whoever it is told to.
-type provider struct {
-	t       *testing.T
-	srv     *httptest.Server
-	key     *rsa.PrivateKey
-	subject string
-	// tamper changes the ID token's claims before it is signed.
-	tamper func(claims map[string]any)
-	// signer signs instead of key, for a token from somebody else.
-	signer *rsa.PrivateKey
-	asked  url.Values
-}
-
-func newProvider(t *testing.T) *provider {
-	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := &provider{t: t, key: key, subject: "7"}
-	b64 := base64.RawURLEncoding.EncodeToString
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, 200, map[string]any{"issuer": p.srv.URL, "authorization_endpoint": p.srv.URL + "/authorize", "token_endpoint": p.srv.URL + "/token",
-			"jwks_uri": p.srv.URL + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"}})
-	})
-	mux.HandleFunc("GET /keys", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, 200, map[string]any{"keys": []any{map[string]any{"kty": "RSA", "alg": "RS256", "use": "sig", "kid": "k",
-			"n": b64(key.N.Bytes()), "e": b64(big.NewInt(int64(key.E)).Bytes())}}})
-	})
-	mux.HandleFunc("GET /authorize", func(w http.ResponseWriter, r *http.Request) {
-		p.asked = r.URL.Query()
-		http.Redirect(w, r, p.asked.Get("redirect_uri")+"?code=c&state="+url.QueryEscape(p.asked.Get("state")), http.StatusFound)
-	})
-	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
-		sum := sha256.Sum256([]byte(r.FormValue("code_verifier")))
-		if b64(sum[:]) != p.asked.Get("code_challenge") || p.asked.Get("code_challenge_method") != "S256" {
-			http.Error(w, "pkce", http.StatusBadRequest)
-			return
-		}
-		claims := map[string]any{"iss": p.srv.URL, "aud": "taskroll-client", "sub": p.subject, "nonce": p.asked.Get("nonce"),
-			"preferred_username": "robin", "iat": time.Now().Unix(), "exp": time.Now().Add(time.Hour).Unix()}
-		if p.tamper != nil {
-			p.tamper(claims)
-		}
-		signer := p.key
-		if p.signer != nil {
-			signer = p.signer
-		}
-		body, _ := json.Marshal(claims)
-		signed := b64([]byte(`{"alg":"RS256","kid":"k"}`)) + "." + b64(body)
-		digest := sha256.Sum256([]byte(signed))
-		sig, _ := rsa.SignPKCS1v15(rand.Reader, signer, crypto.SHA256, digest[:])
-		writeJSON(w, 200, map[string]any{"access_token": "PROVIDER-ACCESS-TOKEN", "token_type": "bearer", "id_token": signed + "." + b64(sig)})
-	})
-	p.srv = httptest.NewServer(mux)
-	t.Cleanup(p.srv.Close)
-	return p
-}
-
 type hostedFixture struct {
-	*provider
+	*oidctest.Provider
 	h    *Hosted
 	url  string
 	data string
@@ -89,12 +29,12 @@ type hostedFixture struct {
 
 func hosted(t *testing.T) *hostedFixture {
 	t.Helper()
-	p := newProvider(t)
+	p := oidctest.New(t)
 	local, _ := fixture(t)
-	f := &hostedFixture{provider: p, data: filepath.Join(t.TempDir(), "server")}
+	f := &hostedFixture{Provider: p, data: filepath.Join(t.TempDir(), "server")}
 	srv := httptest.NewUnstartedServer(nil)
 	f.url = "http://" + srv.Listener.Addr().String()
-	h, err := NewHosted(HostedConfig{URL: f.url, Issuer: p.srv.URL, ClientID: "taskroll-client", ClientSecret: "s3cret", Accounts: []string{"7"},
+	h, err := NewHosted(HostedConfig{URL: f.url, Issuer: p.URL, ClientID: "taskroll-client", ClientSecret: "s3cret", Accounts: []string{"7"},
 		State: f.data, Open: local.Open, Run: func(actor string, args []string) (string, bool, error) {
 			return actor + ": " + strings.Join(args, " "), args[0] != "list", nil
 		}})
@@ -204,28 +144,28 @@ func TestHostedRefusesSignIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, c := range map[string]struct {
-		breaks func(p *provider)
+		breaks func(p *oidctest.Provider)
 		want   int
 		says   string
 	}{
-		"an account not listed": {func(p *provider) { p.subject = "8" }, http.StatusForbidden, "account id <code>8</code>"},
-		"a name is not an id": {func(p *provider) {
-			p.subject = "8"
-			p.tamper = func(m map[string]any) { m["preferred_username"] = "7" }
+		"an account not listed": {func(p *oidctest.Provider) { p.Subject = "8" }, http.StatusForbidden, "account id <code>8</code>"},
+		"a name is not an id": {func(p *oidctest.Provider) {
+			p.Subject = "8"
+			p.Tamper = func(m map[string]any) { m["preferred_username"] = "7" }
 		}, http.StatusForbidden, "no access"},
-		"another nonce":  {func(p *provider) { p.tamper = func(m map[string]any) { m["nonce"] = "x" } }, http.StatusBadGateway, "could not be verified"},
-		"another client": {func(p *provider) { p.tamper = func(m map[string]any) { m["aud"] = "else" } }, http.StatusBadGateway, "could not be verified"},
-		"another issuer": {func(p *provider) { p.tamper = func(m map[string]any) { m["iss"] = "https://evil.example" } }, http.StatusBadGateway, "could not be verified"},
-		"expired":        {func(p *provider) { p.tamper = func(m map[string]any) { m["exp"] = 1 } }, http.StatusBadGateway, "could not be verified"},
-		"another signer": {func(p *provider) { p.signer = other }, http.StatusBadGateway, "could not be verified"},
-		"markup in the name": {func(p *provider) {
-			p.subject = "8"
-			p.tamper = func(m map[string]any) { m["preferred_username"] = "<script>x" }
+		"another nonce":  {func(p *oidctest.Provider) { p.Tamper = func(m map[string]any) { m["nonce"] = "x" } }, http.StatusBadGateway, "could not be verified"},
+		"another client": {func(p *oidctest.Provider) { p.Tamper = func(m map[string]any) { m["aud"] = "else" } }, http.StatusBadGateway, "could not be verified"},
+		"another issuer": {func(p *oidctest.Provider) { p.Tamper = func(m map[string]any) { m["iss"] = "https://evil.example" } }, http.StatusBadGateway, "could not be verified"},
+		"expired":        {func(p *oidctest.Provider) { p.Tamper = func(m map[string]any) { m["exp"] = 1 } }, http.StatusBadGateway, "could not be verified"},
+		"another signer": {func(p *oidctest.Provider) { p.Signer = other }, http.StatusBadGateway, "could not be verified"},
+		"markup in the name": {func(p *oidctest.Provider) {
+			p.Subject = "8"
+			p.Tamper = func(m map[string]any) { m["preferred_username"] = "<script>x" }
 		}, http.StatusForbidden, "&lt;script&gt;x"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := hosted(t)
-			c.breaks(f.provider)
+			c.breaks(f.Provider)
 			b := browser(t)
 			status, body, _ := get(t, b, f.url+"/")
 			if status != c.want || !strings.Contains(body, c.says) {
@@ -250,7 +190,7 @@ func TestHostedCallbackNeedsItsBrowser(t *testing.T) {
 	}
 	_ = res.Body.Close()
 	at, _ := url.Parse(res.Header.Get("Location"))
-	f.asked = at.Query()
+	f.Asked = at.Query()
 	back := f.url + CallbackPath + "?code=c&state=" + url.QueryEscape(at.Query().Get("state"))
 	if status, _, _ := get(t, browser(t), back); status != http.StatusBadRequest {
 		t.Errorf("another browser: %d", status)
@@ -269,7 +209,7 @@ func TestHostedCallbackNeedsItsBrowser(t *testing.T) {
 	}
 	_ = res.Body.Close()
 	at, _ = url.Parse(res.Header.Get("Location"))
-	f.asked = at.Query()
+	f.Asked = at.Query()
 	res, err = first.Get(f.url + CallbackPath + "?code=c&state=" + url.QueryEscape(at.Query().Get("state")))
 	if err != nil {
 		t.Fatal(err)
@@ -381,5 +321,102 @@ func TestItemURL(t *testing.T) {
 		if got := ItemURL("https://t.example", id); got != want {
 			t.Errorf("%s: %s", id, got)
 		}
+	}
+}
+
+func TestHostedApproval(t *testing.T) {
+	f := hosted(t)
+	c := browser(t)
+	verifier := oauth2.GenerateVerifier()
+	q := url.Values{"port": {"40000"}, "state": {"0123456789abcdef"}, "challenge": {oauth2.S256ChallengeFromVerifier(verifier)}, "name": {"my laptop"}}
+	// The sign-in on the way there keeps what the command asked.
+	status, page, at := get(t, c, f.url+ApprovePath+"?"+q.Encode())
+	if status != 200 || at != f.url+ApprovePath+"?"+q.Encode() {
+		t.Fatalf("%d at %s", status, at)
+	}
+	write := map[string]string{"X-Taskroll-Token": csrfOf(page), "Origin": f.url}
+	ask := func(port int, name string) (int, string) {
+		body, _ := json.Marshal(map[string]any{"port": port, "state": q.Get("state"), "challenge": q.Get("challenge"), "name": name})
+		return post(t, c, f.url+"/api/approve", string(body), write)
+	}
+	code := func() string {
+		t.Helper()
+		status, body := ask(40000, "my laptop")
+		var reply struct{ Redirect string }
+		if err := json.Unmarshal([]byte(body), &reply); err != nil || status != 200 {
+			t.Fatalf("approve: %d %s", status, body)
+		}
+		u, err := url.Parse(reply.Redirect)
+		if err != nil || u.Host != "127.0.0.1:40000" || u.Query().Get("state") != q.Get("state") {
+			t.Fatalf("redirect: %s", reply.Redirect)
+		}
+		return u.Query().Get("code")
+	}
+	trade := func(code, verifier string) (int, string) {
+		body, _ := json.Marshal(ExchangeRequest{Code: code, Verifier: verifier})
+		status, raw := post(t, http.DefaultClient, f.url+ExchangePath, string(body), nil)
+		var reply ExchangeReply
+		_ = json.Unmarshal([]byte(raw), &reply)
+		return status, reply.Token
+	}
+	runs := func(token string) bool {
+		status, _ := post(t, http.DefaultClient, f.url+CommandPath, `{"args":["list"]}`, map[string]string{"Authorization": "Bearer " + token})
+		return status == 200
+	}
+
+	first := code()
+	status, one := trade(first, verifier)
+	if status != 200 || !runs(one) {
+		t.Fatalf("exchange: %d", status)
+	}
+	if status, _ := trade(first, verifier); status != http.StatusUnauthorized {
+		t.Errorf("a code used twice: %d", status)
+	}
+	stolen := code()
+	if status, _ := trade(stolen, oauth2.GenerateVerifier()); status != http.StatusUnauthorized {
+		t.Errorf("a code without its verifier: %d", status)
+	}
+	if status, _ := trade(stolen, verifier); status != http.StatusUnauthorized {
+		t.Errorf("a code after a wrong try: %d", status)
+	}
+	// Signing the same machine in again replaces its token.
+	if _, two := trade(code(), verifier); !runs(two) || runs(one) {
+		t.Error("the new token does not replace the old one")
+	}
+	late := code()
+	f.h.mu.Lock()
+	f.h.now = func() time.Time { return time.Now().Add(approvalLife + time.Second) }
+	f.h.mu.Unlock()
+	if status, _ := trade(late, verifier); status != http.StatusUnauthorized {
+		t.Errorf("a late code: %d", status)
+	}
+	if status, _ := ask(80, "x"); status != http.StatusUnprocessableEntity {
+		t.Errorf("a system port: %d", status)
+	}
+	if status, _ := ask(40000, "<b>"); status != http.StatusUnprocessableEntity {
+		t.Errorf("a name with markup: %d", status)
+	}
+	if status, _ := post(t, c, f.url+"/api/approve", `{}`, nil); status != http.StatusForbidden {
+		t.Errorf("an approval from another site: %d", status)
+	}
+}
+
+func TestReturnTo(t *testing.T) {
+	for raw, want := range map[string]string{
+		"/": "/", "/items/D-001": "/items/D-001", "/approve?name=a&port=1": "/approve?name=a&port=1", "/items/D-001?x=1": "/items/D-001",
+		"//evil.example": "", "https://evil.example/": "", "/api/items": "", "/login": "", "": "", "/\\evil.example": "",
+	} {
+		if got := returnTo(raw); got != want {
+			t.Errorf("%q: %q, want %q", raw, got, want)
+		}
+	}
+}
+
+// With no account listed the server runs, and admits nobody.
+func TestHostedNoAccounts(t *testing.T) {
+	f := hosted(t)
+	f.h.cfg.Accounts = nil
+	if status, body, _ := get(t, browser(t), f.url+"/"); status != http.StatusForbidden || !strings.Contains(body, "account id <code>7</code>") {
+		t.Errorf("%d %s", status, body)
 	}
 }

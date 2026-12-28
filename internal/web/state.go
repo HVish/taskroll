@@ -43,6 +43,8 @@ const maxTokens = 50
 
 var tokenName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._ -]{0,38}[A-Za-z0-9]$|^[A-Za-z0-9]$`)
 
+var errTokenName = errors.New("name the token after where it is used, in 1 to 40 letters, digits, spaces, dots, dashes or underscores")
+
 type tokenStore struct {
 	path string
 	mu   sync.Mutex
@@ -118,14 +120,21 @@ func (s *tokenStore) of(account string) []TokenInfo {
 	return list
 }
 
-func (s *tokenStore) create(account, user, name string, now time.Time) (string, TokenInfo, error) {
+// create makes a token. With replace, it takes the place of the account's
+// token of the same name, which stops working.
+func (s *tokenStore) create(account, user, name string, replace bool, now time.Time) (string, TokenInfo, error) {
 	if !tokenName.MatchString(name) {
-		return "", TokenInfo{}, errors.New("name the token after where it is used, in 1 to 40 letters, digits, spaces, dots, dashes or underscores")
+		return "", TokenInfo{}, errTokenName
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := 0
+	var next []token
 	for _, t := range s.all {
+		if t.Account == account && t.Name == name && replace {
+			continue
+		}
+		next = append(next, t)
 		if t.Account != account {
 			continue
 		}
@@ -139,7 +148,7 @@ func (s *tokenStore) create(account, user, name string, now time.Time) (string, 
 	}
 	raw := tokenPrefix + secret()
 	t := token{TokenInfo: TokenInfo{ID: secret()[:12], Name: name, Created: now.UTC().Truncate(time.Second)}, Hash: hashOf(raw), Account: account, User: user}
-	if err := s.save(append(slices.Clone(s.all), t)); err != nil {
+	if err := s.save(append(next, t)); err != nil {
 		return "", TokenInfo{}, err
 	}
 	return raw, t.TokenInfo, nil

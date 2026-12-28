@@ -103,7 +103,8 @@ function Tokens({ onError }: { onError: (msg: string) => void }) {
       <DialogHeader>
         <DialogTitle>Access tokens</DialogTitle>
         <DialogDescription>
-          The command line signs in with a token. Make one per machine or agent: its name is recorded with every change it makes.
+          Each machine or agent has a token, whose name is recorded with every change it makes. <code className="font-mono text-xs">taskroll login</code>{" "}
+          makes its own; create one here for a machine without a browser.
         </DialogDescription>
       </DialogHeader>
       <form onSubmit={(e) => void create(e)} className="flex items-end gap-2">
@@ -132,7 +133,7 @@ function Tokens({ onError }: { onError: (msg: string) => void }) {
             </Button>
           </div>
           <p className="text-muted-foreground">
-            Run <code className="font-mono text-xs">taskroll login</code> in the repository and paste it there.
+            Run <code className="font-mono text-xs">taskroll login --paste</code> on that machine and paste it there.
           </p>
         </div>
       )}

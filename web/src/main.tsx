@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { setNonce } from "get-nonce";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { ApprovePage } from "@/components/ApprovePage";
 import { App } from "./App";
 import "./index.css";
 
@@ -18,7 +19,7 @@ dark.addEventListener("change", applyTheme);
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <TooltipProvider>
-      <App />
+      {window.location.pathname === "/approve" ? <ApprovePage /> : <App />}
     </TooltipProvider>
   </StrictMode>,
 );
