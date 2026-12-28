@@ -507,7 +507,9 @@ func TestTenThousandItems(t *testing.T) {
 			best = min(best, time.Since(at))
 		}
 		t.Logf("%s: %v", what, best)
-		if best > 2*time.Second { // far off, whatever the machine is busy with
+		// Far off, whatever the machine is busy with, but not with the race
+		// detector, which is many times slower: CI times it without.
+		if best > 2*time.Second && !raceDetector {
 			t.Errorf("%s took %v", what, best)
 		}
 	}
