@@ -63,6 +63,13 @@ const mergeAuthor = "merge driver"
 //     feature` and in a rebase theirs is the new work, but in a `git pull`
 //     theirs is what is already on the default branch. References in other
 //     files are not visible here, so the caller reports the renumbering.
+//   - A task moved to another epic on one side and changed here on the other
+//     cannot be merged here: the task is in a file this merge does not see.
+//     Keeping it here would put one id in two files, so the changed version
+//     stays under an id of its own (PAY-003.1 for PAY-003), as a conflict.
+//   - A task moved to this epic on both sides is one task, not two that
+//     share an id. One moved to different epics is in both of their files,
+//     which only a person can settle, so it is a conflict too.
 //
 // Records keep ours' order, and theirs' new records follow in their order.
 func Merge(base, ours, theirs []byte, opt MergeOptions) (MergeResult, error) {
@@ -101,6 +108,9 @@ func Merge(base, ours, theirs []byte, opt MergeOptions) (MergeResult, error) {
 	for _, it := range theirItems {
 		oi, inOurs := om[it.ID]
 		if _, inBase := bm[it.ID]; inBase || !inOurs || same(oi, it) || it.Type == TypeEpic {
+			continue
+		}
+		if movedHere(oi, o.Epic.ID) && movedHere(it, o.Epic.ID) {
 			continue
 		}
 		next, err := nextFree(it.ID, taken)
@@ -144,11 +154,29 @@ func Merge(base, ours, theirs []byte, opt MergeOptions) (MergeResult, error) {
 		return "Their version of the record:\n\n```json\n" + string(encoded(it)) + "\n```"
 	}
 	conflict := func(format string, a ...any) { res.Conflicts = append(res.Conflicts, fmt.Sprintf(format, a...)) }
+	ourMoves, theirMoves := movedOut(b.Epic, o.Epic), movedOut(b.Epic, t.Epic)
+	// aside keeps a changed record whose task the other side moved away.
+	aside := func(it, base Item, to, mover, changer string) Item {
+		id := it.ID
+		it.ID = asideID(id, o.Number(), taken)
+		taken[it.ID] = true
+		what := "came here on " + changer
+		if base.ID != "" {
+			what = "changed here on " + changer + " (" + strings.Join(differing(base, it), ", ") + ")"
+		}
+		msg := fmt.Sprintf("%s moved to %s on %s side and %s; that version is now %s. Repeat on %s what it lacks, then drop %s", id, to, mover, what, it.ID, id, it.ID)
+		conflict("%s", msg)
+		note(&it, "Merge conflict: "+msg+".")
+		return it
+	}
 	var merged []Item
 	for _, oi := range ourItems {
 		bi, inBase := bm[oi.ID]
 		ti, inTheirs := tm[oi.ID]
+		to, left := theirMoves[oi.ID]
 		switch {
+		case !inTheirs && left && (!inBase || !same(oi, bi)):
+			merged = append(merged, aside(oi, bi, to, "their", "ours"))
 		case !inTheirs && !inBase:
 			merged = append(merged, oi)
 		case !inTheirs:
@@ -159,7 +187,13 @@ func Merge(base, ours, theirs []byte, opt MergeOptions) (MergeResult, error) {
 			note(&oi, "Merge conflict: deleted on their side and changed on ours; kept ours.")
 			merged = append(merged, oi)
 		case !inBase:
-			merged = append(merged, oi)
+			it, differ := mergeMoved(oi, ti)
+			if len(differ) > 0 {
+				msg := "moved here on both sides and differs (" + strings.Join(differ, ", ") + "); kept ours"
+				conflict("%s: %s", oi.ID, msg)
+				note(&it, "Merge conflict: "+msg+". "+theirVersion(ti))
+			}
+			merged = append(merged, it)
 		default:
 			it, cs := mergeItem(bi, oi, ti)
 			for _, c := range cs {
@@ -176,6 +210,10 @@ func Merge(base, ours, theirs []byte, opt MergeOptions) (MergeResult, error) {
 			continue
 		}
 		bi, inBase := bm[ti.ID]
+		if to, left := ourMoves[ti.ID]; left && (!inBase || !same(ti, bi)) {
+			merged = append(merged, aside(ti, bi, to, "our", "theirs"))
+			continue
+		}
 		if !inBase {
 			merged = append(merged, ti)
 			continue
@@ -186,6 +224,18 @@ func Merge(base, ours, theirs []byte, opt MergeOptions) (MergeResult, error) {
 		conflict("%s: deleted on our side and changed on theirs; kept theirs", ti.ID)
 		note(&ti, "Merge conflict: deleted on our side and changed on theirs; kept theirs.")
 		merged = append(merged, ti)
+	}
+	for _, bi := range b.Items {
+		ours, theirs := ourMoves[bi.ID], theirMoves[bi.ID]
+		_, inOurs := om[bi.ID]
+		_, inTheirs := tm[bi.ID]
+		switch {
+		case inOurs || inTheirs:
+		case ours != "" && theirs != "" && ours != theirs:
+			conflict("%s moved to %s on our side and to %s on theirs, so both files hold it; delete its line from one of them", bi.ID, ours, theirs)
+		case ours != "" && t.Epic.Archived != "", theirs != "" && o.Epic.Archived != "":
+			conflict("%s moved to %s on one side and was archived with %s on the other, so it counts twice; check which is right", bi.ID, ours+theirs, o.Epic.ID)
+		}
 	}
 	for i := range merged {
 		for old, next := range res.Renamed {
@@ -214,6 +264,72 @@ func Merge(base, ours, theirs []byte, opt MergeOptions) (MergeResult, error) {
 	}
 	res.Data, err = Encode(out)
 	return res, err
+}
+
+// movedOut is where the tasks a side moved out of the epic since base went.
+func movedOut(base, side Item) map[string]string {
+	known := map[Comment]int{}
+	for _, c := range base.Comments {
+		known[c]++
+	}
+	out := map[string]string{}
+	for _, c := range side.Comments {
+		if known[c] > 0 {
+			known[c]--
+			continue
+		}
+		if m := movedOutNote.FindStringSubmatch(c.Body); m != nil {
+			out[m[1]] = m[2]
+		}
+	}
+	return out
+}
+
+// movedHere reports whether a task came to an epic from another.
+func movedHere(it Item, epic string) bool {
+	return slices.ContainsFunc(it.Comments, func(c Comment) bool {
+		m := movedInNote.FindStringSubmatch(c.Body)
+		return m != nil && m[1] == epic
+	})
+}
+
+// asideID is a free id under a task's own number. It counts from the epic's
+// number, because two files of one merge cannot see what the other takes.
+func asideID(id string, epic int, taken map[string]bool) string {
+	whole, _, _ := strings.Cut(id, ".")
+	for n := epic + 1; ; n += 1000 {
+		if next := fmt.Sprintf("%s.%d", whole, n); !taken[next] {
+			return next
+		}
+	}
+}
+
+// mergeMoved merges a task both sides moved here. The record it began as is
+// in another file, so nothing says which side changed what: comments from
+// both are kept, and any other difference is returned as a conflict.
+func mergeMoved(o, t Item) (Item, []string) {
+	both := mergeList(nil, fieldsOf(o)["comments"], fieldsOf(t)["comments"])
+	o.Comments = nil
+	_ = json.Unmarshal(both, &o.Comments)
+	return o, slices.DeleteFunc(differing(o, t), func(k string) bool { return k == "comments" })
+}
+
+// differing names the keys two versions of a record differ in.
+func differing(a, b Item) []string {
+	am, bm := fieldsOf(a), fieldsOf(b)
+	var keys []string
+	for k := range am {
+		if _, ok := bm[k]; !ok {
+			keys = append(keys, k)
+		}
+	}
+	for k, v := range bm {
+		if !bytes.Equal(v, am[k]) {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	return slices.DeleteFunc(keys, func(k string) bool { return k == "id" })
 }
 
 func byID(items []Item) map[string]Item {

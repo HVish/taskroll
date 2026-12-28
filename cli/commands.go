@@ -267,7 +267,8 @@ func (tr *tracker) runSetStatus(o out, id, status, on string) error {
 
 func (tr *tracker) editCmd() *cobra.Command {
 	var (
-		title, size, sizeNote, description     string
+		epic, title, size                      string
+		sizeNote, description                  string
 		blocker                                bool
 		addLabels, rmLabels, addDeps, rmDeps   []string
 		addCloses, rmCloses, addNotes, rmNotes []string
@@ -278,9 +279,11 @@ func (tr *tracker) editCmd() *cobra.Command {
 		Use:   "edit <id>",
 		Short: "Change an item's fields",
 		Long: "Only the flags given change anything. List fields take --add-X and --remove-X;\n" +
-			"removing a value the item does not have is an error, so a typo is not a no-op.",
+			"removing a value the item does not have is an error, so a typo is not a no-op.\n\n" +
+			"--epic moves a task to another epic. It keeps its id, and a comment records the move.",
 		Example: "  TRACKER edit PAY-005 --size L --add-depends API-004 --add-label pilot\n" +
-			"  TRACKER edit PAY-031 --field quarter=Q3 --no-blocker",
+			"  TRACKER edit PAY-031 --field quarter=Q3 --no-blocker\n" +
+			"  TRACKER edit PAY-031 --epic epic-3-refunds",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			p, err := tr.writable()
@@ -288,67 +291,45 @@ func (tr *tracker) editCmd() *cobra.Command {
 				return err
 			}
 			ch := cmd.Flags().Changed
-			it, err := p.Update(tr.actor(p.Dir), args[0], func(it *taskroll.Item) error {
-				if ch("title") {
-					if err := p.CheckLineText("--title", title); err != nil {
-						return err
-					}
-					it.Title = strings.TrimSpace(title)
-					if it.Type == taskroll.TypeTask || it.Type == taskroll.TypeBug {
-						it.Title = p.TaskTitle(title)
-					}
+			if ch("epic") && epic == "" {
+				return errors.New("--epic needs the epic to move to")
+			}
+			e := taskroll.Edit{
+				Epic: epic, Fields: map[string]string{},
+				Labels: taskroll.ListEdit{Add: addLabels, Remove: rmLabels}, Depends: taskroll.ListEdit{Add: addDeps, Remove: rmDeps},
+				Closes: taskroll.ListEdit{Add: addCloses, Remove: rmCloses}, Notes: taskroll.ListEdit{Add: addNotes, Remove: rmNotes},
+			}
+			for _, f := range []struct {
+				flag string
+				from *string
+				to   **string
+			}{
+				{"title", &title, &e.Title}, {"size", &size, &e.Size},
+				{"size-note", &sizeNote, &e.SizeNote}, {"description", &description, &e.Description},
+			} {
+				if ch(f.flag) {
+					*f.to = f.from
 				}
-				for _, group := range [][]string{addDeps, addCloses, addNotes, {sizeNote}} {
-					for _, v := range group {
-						if err := p.CheckLineText("value", v); err != nil {
-							return err
-						}
-					}
+			}
+			if ch("no-blocker") {
+				blocker = false
+			}
+			if ch("blocker") || ch("no-blocker") {
+				e.Blocker = &blocker
+			}
+			for k, v := range ff.fields {
+				if ch(strings.ReplaceAll(k, "_", "-")) {
+					e.Fields[k] = *v
 				}
-				if ch("size") {
-					it.Size = strings.ToUpper(size)
+			}
+			for _, kv := range setFields {
+				k, v, ok := strings.Cut(kv, "=")
+				if !ok {
+					return fmt.Errorf("--field %q is not key=value; an empty value removes the field", kv)
 				}
-				if ch("size-note") {
-					it.SizeNote = sizeNote
-				}
-				if ch("blocker") {
-					it.Blocker = blocker
-				}
-				if ch("no-blocker") {
-					it.Blocker = false
-				}
-				if ch("description") {
-					it.Description = description
-				}
-				for k, v := range ff.fields {
-					if ch(strings.ReplaceAll(k, "_", "-")) {
-						setField(it, k, *v)
-					}
-				}
-				for _, kv := range setFields {
-					k, v, ok := strings.Cut(kv, "=")
-					if !ok {
-						return fmt.Errorf("--field %q is not key=value; an empty value removes the field", kv)
-					}
-					setField(it, k, v)
-				}
-				var err error
-				for _, e := range []struct {
-					name     string
-					list     *[]string
-					add, del []string
-				}{
-					{"label", &it.Labels, addLabels, rmLabels},
-					{"depends", &it.Depends, upper(addDeps), upper(rmDeps)},
-					{"closes", &it.Closes, upper(addCloses), upper(rmCloses)},
-					{"note", &it.Notes, addNotes, rmNotes},
-				} {
-					if *e.list, err = editList(e.name, *e.list, e.add, e.del); err != nil {
-						return err
-					}
-				}
-				return nil
-			})
+				e.Fields[k] = v
+			}
+			it, err := p.Edit(tr.actor(p.Dir), args[0], e)
 			if err != nil {
 				return err
 			}
@@ -363,6 +344,7 @@ func (tr *tracker) editCmd() *cobra.Command {
 	}
 	ff = addFieldFlags(cmd, tr.settings(), "; empty clears it", false)
 	fl := cmd.Flags()
+	fl.StringVar(&epic, "epic", "", "move the task to this epic, e.g. epic-3-refunds")
 	fl.StringVar(&title, "title", "", "new title")
 	fl.StringVar(&size, "size", "", "one of the tracker's sizes (S, M, L by default); empty clears it")
 	fl.StringVar(&sizeNote, "size-note", "", "text after the size, e.g. ' per card'")
@@ -448,42 +430,6 @@ func (tr *tracker) epicListCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON")
 	cmd.Flags().BoolVar(&all, "all", false, "include finished and archived epics")
 	return cmd
-}
-
-func setField(it *taskroll.Item, k, v string) {
-	if v == "" {
-		delete(it.Fields, k)
-		return
-	}
-	if it.Fields == nil {
-		it.Fields = map[string]string{}
-	}
-	it.Fields[k] = v
-}
-
-func editList(name string, list, add, del []string) ([]string, error) {
-	for _, d := range del {
-		i := slices.Index(list, d)
-		if i < 0 {
-			return nil, fmt.Errorf("--remove-%s %q: the item has no such value (has: %s)", name, d, strings.Join(list, ", "))
-		}
-		list = slices.Delete(slices.Clone(list), i, i+1)
-	}
-	for _, a := range add {
-		if slices.Contains(list, a) {
-			return nil, fmt.Errorf("--add-%s %q: already there", name, a)
-		}
-		list = append(list, a)
-	}
-	return list, nil
-}
-
-func upper(ss []string) []string {
-	out := make([]string, len(ss))
-	for i, s := range ss {
-		out[i] = strings.ToUpper(strings.TrimSpace(s))
-	}
-	return out
 }
 
 func sortedKeys(m map[string]string) []string {

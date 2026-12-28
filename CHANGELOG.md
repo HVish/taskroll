@@ -8,10 +8,15 @@ Format 1.2, record schema 1. A tracker kept in its repository is unchanged. A re
 - `"server"` in `.taskroll.json`, written by `init --server`, says the tracker is on a server. The commands then run there, with the same flags and output.
 - `taskroll login` signs a machine in through the browser and gives it an access token of its own; `--paste` takes one made on the board. `logout` forgets it.
 - `taskroll server setup` writes the server's settings, any OpenID Connect provider's among them, to `~/.taskroll` (or `TASKROLL_HOME`).
+- The web UI has a new look and layout: search and Create at the top, the project and its open epics at the side, and tabs for the board, the list and the epics, which open to their tasks. Each epic has a colour. An item opens in a dialog, in a panel beside the view or on a page of its own, whichever you chose last, and is edited in place. The sidebar, the panel and an item's details can be resized. The account menu has the theme: light, dark or the system's, and one of seven colours. A new task can be given its description. The page asks you to save or cancel before it leaves text you have not saved. `⌘K` or `Ctrl-K` searches everything, and filters stay in the page's address. It works at a phone's width.
+- An edit in the browser names the value it started from. If that has changed since, the server answers 409 and saves nothing, and the page shows both versions. A status change does the same.
+- Descriptions, comments and epic intros are rendered as GitHub-flavoured markdown in the web UI. HTML is shown as text, links are limited to `http`, `https`, `mailto` and the page itself, and images are links.
+- `edit --epic` moves a task to another epic. It keeps its id, and the id stays spent in both. The move is noted as a comment on the task and on the epic it left, so the merge driver can tell a move from a deletion: a task moved on one branch and changed on another is a conflict that keeps both versions. Upgrade every machine before moving a task: an earlier merge driver takes a move for a deletion.
+- `edit` keeps the case of a condition in words. `--add-depends`, `--remove-depends` and the same for `closes` upper-cased all of it, so such a condition could not be removed again; now only an id is.
 - Releases carry binaries for macOS and Linux with their checksums.
 - `Dockerfile` builds the server as an image.
 - Built with Go 1.26.12, which fixes GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http`.
-- Go API: `Config.Server`, `ServerURL`, `InitServer` and `Project.Link`. A host that reads `Config.Dir` itself must expect it to be empty when `Server` is set.
+- Go API: `NewTask.Description`, `Project.Edit` with `Edit` and `ListEdit`, `Store.If`, `Index.Ref`, `Config.Server`, `ServerURL`, `InitServer` and `Project.Link`. A host that reads `Config.Dir` itself must expect it to be empty when `Server` is set.
 
 ## v0.4.0 (2026-12-05)
 

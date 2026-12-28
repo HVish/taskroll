@@ -35,6 +35,7 @@ export interface Row {
   blocked_by?: string[];
   conditions?: string[];
   dependents?: string[];
+  refs?: Record<string, string>; // an entry of depends or closes -> the item it names
   url?: string;
 }
 
@@ -45,6 +46,11 @@ export interface EpicSummary {
   done: number;
   ready: number;
   blocked: number;
+}
+
+export interface Epic extends EpicSummary {
+  active: number; // in progress or in review
+  intro?: string;
 }
 
 export interface Meta {
@@ -72,6 +78,7 @@ export interface NewTask {
   epic: string;
   series?: string;
   title: string;
+  description?: string;
   size?: string;
   depends?: string[];
   fields?: Record<string, string>;
@@ -81,6 +88,7 @@ export interface NewTask {
 }
 
 export interface Filters {
+  status: Status | "";
   epic: string;
   type: string;
   label: string;
@@ -90,6 +98,37 @@ export interface Filters {
   blocked: boolean;
   all: boolean;
 }
+
+// Change is an edit of one value: what the page showed when it began, which
+// the server checks is still so, and what it is to become.
+export interface Change<T> {
+  from: T;
+  to: T;
+}
+
+export interface Edit {
+  epic?: Change<string>;
+  title?: Change<string>;
+  description?: Change<string>;
+  size?: Change<string>;
+  labels?: Change<string[]>;
+  depends?: Change<string[]>;
+}
+
+// ApiError carries the item as it is now when an edit was refused because
+// somebody else changed it first.
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly item?: Row,
+  ) {
+    super(message);
+  }
+}
+
+// Every API path starts here.
+const API = "/api";
+const itemApi = (id: string) => "/items/" + encodeURIComponent(id);
 
 const token = document.querySelector<HTMLMetaElement>('meta[name="taskroll-token"]')?.content ?? "";
 
@@ -103,32 +142,37 @@ async function call<T>(path: string, body?: unknown): Promise<T> {
           headers: { "Content-Type": "application/json", "X-Taskroll-Token": token },
           body: JSON.stringify(body),
         };
-  const res = await fetch(path, init);
+  const res = await fetch(API + path, init);
   const data = await res.json().catch(() => ({ error: res.statusText }));
-  if (!res.ok) throw new Error((data as { error?: string }).error || res.statusText);
+  if (!res.ok) {
+    const { error, item } = data as { error?: string; item?: Row };
+    throw new ApiError(error || res.statusText, item);
+  }
   return data as T;
 }
 
 export const api = {
-  meta: () => call<Meta>("/api/meta"),
+  meta: () => call<Meta>("/meta"),
   items: (f: Filters) => {
     const q = new URLSearchParams();
-    for (const k of ["epic", "type", "label", "size"] as const) if (f[k]) q.set(k, f[k]);
+    for (const k of ["status", "epic", "type", "label", "size"] as const) if (f[k]) q.set(k, f[k]);
     if (f.text.trim()) q.set("text", f.text.trim());
     if (f.ready) q.set("ready", "1");
     if (f.blocked) q.set("blocked", "1");
     if (f.all) q.set("all", "1");
-    return call<Row[]>("/api/items?" + q.toString());
+    return call<Row[]>("/items?" + q.toString());
   },
-  item: (id: string) => call<Row>("/api/items/" + encodeURIComponent(id)),
-  setStatus: (id: string, status: Status, on?: string) =>
-    call<Row>("/api/items/" + encodeURIComponent(id) + "/status", on ? { status, on } : { status }),
-  comment: (id: string, body: string) => call<Row>("/api/items/" + encodeURIComponent(id) + "/comments", { body }),
-  addTask: (t: NewTask) => call<Row>("/api/tasks", t),
+  all: () => call<Row[]>("/items?all=1"),
+  item: (id: string) => call<Row>(itemApi(id)),
+  epics: () => call<Epic[]>("/epics"),
+  setStatus: (id: string, from: Status, status: Status, on?: string) => call<Row>(itemApi(id) + "/status", { from, status, on }),
+  edit: (id: string, edit: Edit) => call<Row>(itemApi(id) + "/edit", edit),
+  comment: (id: string, body: string) => call<Row>(itemApi(id) + "/comments", { body }),
+  addTask: (t: NewTask) => call<Row>("/tasks", t),
   // The rest exists on a hosted server only.
-  logout: () => call<object>("/api/logout", {}),
-  tokens: () => call<AccessToken[]>("/api/tokens"),
-  createToken: (name: string) => call<AccessToken & { token: string }>("/api/tokens", { name }),
-  approve: (a: { port: number; state: string; challenge: string; name: string }) => call<{ redirect: string }>("/api/approve", a),
-  revokeToken: (id: string) => call<AccessToken>("/api/tokens/" + encodeURIComponent(id) + "/revoke", {}),
+  logout: () => call<object>("/logout", {}),
+  tokens: () => call<AccessToken[]>("/tokens"),
+  createToken: (name: string) => call<AccessToken & { token: string }>("/tokens", { name }),
+  approve: (a: { port: number; state: string; challenge: string; name: string }) => call<{ redirect: string }>("/approve", a),
+  revokeToken: (id: string) => call<AccessToken>("/tokens/" + encodeURIComponent(id) + "/revoke", {}),
 };

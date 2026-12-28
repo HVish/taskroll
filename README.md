@@ -57,6 +57,7 @@ taskroll add --epic epic-0-payments --series PAY --title 'Refunds' --depends PAY
 taskroll status PAY-001 in_progress
 taskroll done PAY-001 --on 2026-10-02        # the date it shipped
 taskroll comment PAY-002 --body 'Waiting on the PSP contract.'
+taskroll edit PAY-002 --epic epic-1-orders   # it keeps its id
 taskroll list --ready --json                 # every read command takes --json
 taskroll show PAY-002
 taskroll velocity --weeks 8
@@ -115,7 +116,7 @@ taskroll show PAY-001
 # link:       https://github.com/acme/shop/blob/main/docs/tasks/epics/epic-0-payments.md#pay-001
 ```
 
-Entries in a collection link to their own file. `show --json` and `list --json` carry the link as `url`, and the web UI's copy-link button copies it. Ids are never reused, so a link keeps pointing at the same item for good. The demo sets `browse_url`, so its links open the demo's files in this repository.
+Entries in a collection link to their own file. `show --json` and `list --json` carry the link as `url`, and the web UI's copy-link button copies it. Ids are never reused, so an id means the same item for good. A link into the repository names the epic's file, so it changes when a task moves to another epic; the id, and a link to a [hosted tracker](#hosting-a-tracker), do not. The demo sets `browse_url`, so its links open the demo's files in this repository.
 
 ## The web UI
 
@@ -123,7 +124,12 @@ Entries in a collection link to their own file. `show --json` and `list --json` 
 taskroll serve             # prints http://127.0.0.1:PORT/?token=...; open that URL
 ```
 
-A board (drag a card to change its status; the Done column shows the last 14 days unless you ask for all) and a filterable list, with each item's details, comments and status in a side panel, and a form for new tasks. Every item has its own address on the local server, `/items/PAY-002`, and the panel's copy-link button gives you the item's permanent link (see [Linking to items](#linking-to-items)). Opening the local server without its session shows a page that says how to start one. It writes through the same locked store as the commands, so the generated files stay current, and it follows your system's light or dark setting.
+- **Board, List and Epics**, as tabs. Drag a card to change its status; the Done column shows the last 14 days unless you ask for all. Epics shows how far each one is and opens to its tasks. The sidebar goes straight to one epic.
+- **An item** opens in a dialog, in a panel beside the view, or on a page of its own at `/items/PAY-002`; the button at its top right changes which, and `⌘` or `Ctrl` and a click opens a new tab. Drag the dividers to resize the sidebar, the panel and the details. Click its title, description, size, epic, labels or dependencies to change them. If somebody changed the same field while you were editing, nothing is overwritten: you see their version beside yours and choose.
+- **Finding things.** `⌘K` or `Ctrl-K` searches ids and titles. The filters are in the page's address, so a filtered view can be linked, and survives a reload and Back.
+- **Markdown** in descriptions, comments and epic intros is rendered, GitHub-flavoured, with a preview while you write. HTML in it is shown as text, links go only to the web, a mail address or the same page, and an image is a link rather than loaded, so a task cannot tell its author who reads it.
+
+An item's copy-link button gives you the item's permanent link (see [Linking to items](#linking-to-items)). Opening the local server without its session shows a page that says how to start one. The UI writes through the same rules and lock as the commands, so the generated files stay current, and it follows your system's light or dark setting unless you choose one in the account menu, where you can also pick a colour.
 
 It is for one person on their own machine: it listens on 127.0.0.1 only, needs the per-session token in the printed URL, refuses other hosts and origins, and runs under a strict Content-Security-Policy with no inline script (the one inline style its components need is admitted by a per-page nonce).
 
@@ -186,6 +192,7 @@ What belongs to a machine rather than a repository is in `~/.taskroll`: `tokens.
 - **Ids never collide.** Allocation counts past every id in the records, the archive, every local and remote-tracking branch, and the uncommitted files of other worktrees.
 - **Writes never lose each other.** Every write holds an exclusive lock on the tracker for the few milliseconds it takes, so two agents cannot overwrite each other's change. Every worktree of a clone shares the lock, because allocation reads the other worktrees' uncommitted records.
 - **Merges are by record.** Two branches appending to one epic merge cleanly; a record changed on both sides merges field by field. A conflict keeps our side, stops the merge for a person, and leaves the other side's record as a comment on the item, so nothing is lost if the file is added without reading. After a merge that touched `data/`, run `taskroll index`.
+- **A task can move to another epic on one branch.** Git merges each epic's file on its own, so a move leaves a note on the epic it left, and the merge reads it. If the other branch left the task alone, the merge is clean. If it changed the task, the merge stops: the task is in its new epic, and the other branch's version stays in the old one as `PAY-003.1` or the like, for you to copy from and drop. If both branches moved it, to different epics, the merge stops and every command refuses until you delete its line from one of the two files. Releases before this one do not know moves, so upgrade every machine before you move a task.
 
 ## Embedding
 

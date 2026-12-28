@@ -61,6 +61,16 @@ func (x *Index) EpicOf(id string) string { return x.epic[id] }
 // Dependents returns the items that depend on id.
 func (x *Index) Dependents(id string) []string { return x.dependents[id] }
 
+// Ref returns the item a reference names, if it names one there is.
+func (x *Index) Ref(ref string) (string, bool) {
+	ids, _ := RefIDs([]string{ref}, x.known)
+	if len(ids) == 0 {
+		return "", false
+	}
+	_, ok := x.byID[ids[0]]
+	return ids[0], ok
+}
+
 // Blockers returns an item's unmet dependencies: IDs not yet closed (an ID
 // nobody can find counts, since treating it as met would hide a tracker bug)
 // and prose conditions, which only a person can clear.

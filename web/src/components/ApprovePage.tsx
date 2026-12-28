@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { api, type AccessToken, type Meta } from "@/lib/api";
+import { NO_FILTERS, hrefOf } from "@/lib/route";
 
 // ApprovePage is where `taskroll login` sends the browser: the person signed
 // in lets the command on this machine act as them.
@@ -74,7 +75,7 @@ export function ApprovePage() {
           </p>
         )}
         <div className="flex justify-end gap-2">
-          <Button type="button" variant="outline" onClick={() => window.location.assign("/")}>
+          <Button type="button" variant="outline" onClick={() => window.location.assign(hrefOf({ view: "board", item: null, filters: NO_FILTERS }))}>
             Cancel
           </Button>
           <Button type="submit" disabled={busy || !meta || !name.trim()}>

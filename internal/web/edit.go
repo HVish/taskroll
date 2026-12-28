@@ -1,0 +1,119 @@
+package web
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+
+	"github.com/hvish/taskroll"
+)
+
+// change is an edit of one value: what the page showed when it began, and
+// what it is to become.
+type change[T any] struct {
+	From T `json:"from"`
+	To   T `json:"to"`
+}
+
+type editRequest struct {
+	Epic        *change[string]   `json:"epic,omitempty"`
+	Title       *change[string]   `json:"title,omitempty"`
+	Description *change[string]   `json:"description,omitempty"`
+	Size        *change[string]   `json:"size,omitempty"`
+	Labels      *change[[]string] `json:"labels,omitempty"`
+	Depends     *change[[]string] `json:"depends,omitempty"`
+}
+
+// staleError refuses an edit of a value that somebody has changed since the
+// page read it.
+type staleError struct{ id, what string }
+
+func (e *staleError) Error() string {
+	return fmt.Sprintf("somebody changed the %s of %s while you were editing; nothing was saved", e.what, e.id)
+}
+
+// edit turns the request into the edit the command line makes, with args as
+// the log of changes spells it.
+func (q editRequest) edit() (e taskroll.Edit, args []string) {
+	text := func(flag string, c *change[string], to **string) {
+		if c != nil {
+			*to = &c.To
+			args = append(args, "--"+flag+"="+c.To)
+		}
+	}
+	list := func(flag string, c *change[[]string], to *taskroll.ListEdit) {
+		if c == nil {
+			return
+		}
+		for _, v := range c.From {
+			if !slices.Contains(c.To, v) {
+				to.Remove = append(to.Remove, v)
+				args = append(args, "--remove-"+flag+"="+v)
+			}
+		}
+		for _, v := range c.To {
+			if !slices.Contains(c.From, v) {
+				to.Add = append(to.Add, v)
+				args = append(args, "--add-"+flag+"="+v)
+			}
+		}
+	}
+	if q.Epic != nil {
+		e.Epic = q.Epic.To
+		args = append(args, "--epic="+q.Epic.To)
+	}
+	text("title", q.Title, &e.Title)
+	text("description", q.Description, &e.Description)
+	text("size", q.Size, &e.Size)
+	list("label", q.Labels, &e.Labels)
+	list("depends", q.Depends, &e.Depends)
+	e.If = q.fresh
+	return e, args
+}
+
+// fresh runs under the tracker's lock, so nothing changes between it and
+// the write.
+func (q editRequest) fresh(it taskroll.Item, epic string) error {
+	for _, c := range []struct {
+		what  string
+		stale bool
+	}{
+		{"epic", q.Epic != nil && q.Epic.From != epic},
+		{"title", q.Title != nil && q.Title.From != it.Title},
+		{"description", q.Description != nil && q.Description.From != it.Description},
+		{"size", q.Size != nil && q.Size.From != it.Size},
+		{"labels", q.Labels != nil && !slices.Equal(q.Labels.From, it.Labels)},
+		{"dependencies", q.Depends != nil && !slices.Equal(q.Depends.From, it.Depends)},
+	} {
+		if c.stale {
+			return &staleError{it.ID, c.what}
+		}
+	}
+	return nil
+}
+
+func (s *Server) edit(w http.ResponseWriter, r *http.Request) {
+	var req editRequest
+	if err := decode(r, &req); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	if req == (editRequest{}) {
+		fail(w, http.StatusBadRequest, errors.New("the edit changes nothing"))
+		return
+	}
+	if req.Epic != nil && req.Epic.To == "" {
+		fail(w, http.StatusUnprocessableEntity, errors.New("a task needs an epic"))
+		return
+	}
+	p, err := s.Open()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	e, args := req.edit()
+	it, err := p.Edit(who(r).actor, r.PathValue("id"), e)
+	s.note(r, err, append([]string{"edit", r.PathValue("id")}, args...)...)
+	s.writeResult(w, it, err)
+}

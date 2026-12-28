@@ -18,6 +18,10 @@ type Store struct {
 	Actor string // who is acting; stamped as created_by, closed_by, comment author
 	// Now is the clock every stamp reads; nil means time.Now.
 	Now func() time.Time
+	// If, when set, sees the item an update is about to change, and its epic,
+	// once the lock is held; an error from it refuses the change. A caller
+	// that showed somebody the item first uses it to notice it has changed.
+	If func(it Item, epic string) error
 	// Render regenerates whatever the project derives from the records. It
 	// runs inside the lock, so a view never reflects half a change.
 	Render func() error
@@ -77,16 +81,9 @@ func (s *Store) Mutate(fn func(files []*File) ([]*File, error)) error {
 func (s *Store) Update(id string, change func(it *Item) error) (Item, error) {
 	var out Item
 	err := s.Mutate(func(files []*File) ([]*File, error) {
-		f, i, ok := Find(files, id)
-		if !ok {
-			return nil, fmt.Errorf("no item %s", id)
-		}
-		if f.Epic.Archived != "" {
-			return nil, fmt.Errorf("%s is archived at %s and no longer changes", f.Epic.ID, f.Epic.Archived)
-		}
-		it := &f.Epic
-		if i >= 0 {
-			it = &f.Items[i]
+		f, it, err := s.editable(files, id)
+		if err != nil {
+			return nil, err
 		}
 		if err := change(it); err != nil {
 			return nil, err
@@ -98,6 +95,27 @@ func (s *Store) Update(id string, change func(it *Item) error) (Item, error) {
 		return []*File{f}, nil
 	})
 	return out, err
+}
+
+// editable finds the record an update is about to change.
+func (s *Store) editable(files []*File, id string) (*File, *Item, error) {
+	f, i, ok := Find(files, id)
+	if !ok {
+		return nil, nil, fmt.Errorf("no item %s", id)
+	}
+	if f.Epic.Archived != "" {
+		return nil, nil, fmt.Errorf("%s is archived at %s and no longer changes", f.Epic.ID, f.Epic.Archived)
+	}
+	it := &f.Epic
+	if i >= 0 {
+		it = &f.Items[i]
+	}
+	if s.If != nil {
+		if err := s.If(*it, f.Epic.ID); err != nil {
+			return nil, nil, err
+		}
+	}
+	return f, it, nil
 }
 
 // SetStatus moves an item through the workflow. Reaching done stamps the

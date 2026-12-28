@@ -334,8 +334,22 @@ func returnTo(raw string) string {
 	if !isPage(u.Path) {
 		return ""
 	}
-	return (&url.URL{Path: u.Path}).EscapedPath()
+	kept := url.Values{}
+	for _, k := range viewQuery {
+		if v := u.Query().Get(k); v != "" {
+			kept.Set(k, v)
+		}
+	}
+	to := (&url.URL{Path: u.Path}).EscapedPath()
+	if len(kept) > 0 {
+		to += "?" + kept.Encode()
+	}
+	return to
 }
+
+// viewQuery is what the UI keeps in an address: the filters and the item in
+// the panel (web/src/lib/route.ts writes them).
+var viewQuery = []string{"status", "epic", "type", "label", "size", "text", "ready", "blocked", "all", "item"}
 
 // attempt is one sign-in in progress. It travels in the browser's own
 // cookie, so the server keeps nothing for a stranger, and an answer from the

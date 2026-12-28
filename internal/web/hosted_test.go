@@ -121,6 +121,21 @@ func TestHostedSignIn(t *testing.T) {
 			t.Errorf("%s: %d", name, status)
 		}
 	}
+	edit := `{"title":{"from":"second","to":"Second"},"labels":{"from":[],"to":["ui"]}}`
+	for name, h := range map[string]map[string]string{"no token": {"Origin": f.url}, "other origin": {"Origin": "https://evil.example", "X-Taskroll-Token": csrfOf(page)}} {
+		if status, _ := post(t, c, f.url+"/api/items/D-002/edit", edit, h); status != http.StatusForbidden {
+			t.Errorf("edit, %s: %d", name, status)
+		}
+	}
+	if status, _ := post(t, browser(t), f.url+"/api/items/D-002/edit", edit, write); status != http.StatusUnauthorized {
+		t.Errorf("edit without a session: %d", status)
+	}
+	if status, body := post(t, c, f.url+"/api/items/D-002/edit", edit, write); status != 200 {
+		t.Errorf("edit: %d %s", status, body)
+	}
+	if status, _ := post(t, c, f.url+"/api/items/D-002/edit", edit, write); status != http.StatusConflict {
+		t.Errorf("the same edit again: %d", status)
+	}
 	if status, _ := post(t, c, f.url+"/api/logout", `{}`, write); status != 200 {
 		t.Fatalf("logout: %d", status)
 	}
@@ -128,7 +143,8 @@ func TestHostedSignIn(t *testing.T) {
 		t.Errorf("after logout: %d", status)
 	}
 	log, err := os.ReadFile(filepath.Join(f.data, "audit.jsonl"))
-	if err != nil || !strings.Contains(string(log), `"args":["status","D-001","done"`) || !strings.Contains(string(log), "sign-in") {
+	if err != nil || !strings.Contains(string(log), `"args":["status","D-001","done"`) || !strings.Contains(string(log), "sign-in") ||
+		!strings.Contains(string(log), `"actor":"robin","via":"board","args":["edit","D-002","--title=Second","--add-label=ui"]}`) || !strings.Contains(string(log), "while you were editing") {
 		t.Errorf("audit: %v\n%s", err, log)
 	}
 	// The provider's access token is nowhere in what the server keeps.
@@ -408,6 +424,7 @@ func TestHostedApproval(t *testing.T) {
 func TestReturnTo(t *testing.T) {
 	for raw, want := range map[string]string{
 		"/": "/", "/items/D-001": "/items/D-001", "/approve?name=a&port=1": "/approve?name=a&port=1", "/items/D-001?x=1": "/items/D-001",
+		"/list?status=todo&text=a+%26+b&x=1": "/list?status=todo&text=a+%26+b", "/?item=D-001": "/?item=D-001", "/epics": "/epics", "/epics/x": "",
 		"//evil.example": "", "https://evil.example/": "", "/api/items": "", "/login": "", "": "", "/\\evil.example": "",
 	} {
 		if got := returnTo(raw); got != want {
