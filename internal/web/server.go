@@ -1,5 +1,5 @@
-// Package web is the tracker's web UI: a board and a list over the same
-// records the CLI writes. Server is the local one, for one person on their own
+// Package web is the tracker's web UI: a board, a list and the epics, over the
+// same records the CLI writes. Server is the local one, for one person on their own
 // machine; Hosted serves the same UI to several people (see hosted.go).
 //
 // The local one is a server on the loopback interface that can change files in a
@@ -17,7 +17,9 @@
 //     script cannot read the token or pass CORS, which is never answered.
 //   - The pages load no inline script under a strict Content-Security-Policy,
 //     and React puts every string into the DOM as text, so a title holding
-//     markup renders as the characters it is. The one inline style the UI
+//     markup renders as the characters it is. Markdown becomes React elements
+//     too: HTML in it is text, and links and images are limited in
+//     web/src/components/Markdown.tsx. The one inline style the UI
 //     needs (Radix's scroll lock) is admitted by a per-page nonce, not by
 //     'unsafe-inline'.
 //
@@ -26,6 +28,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -37,6 +40,7 @@ import (
 	"fmt"
 	"html"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"slices"
@@ -65,7 +69,8 @@ func (s *Server) cookieName() string {
 // csp is the policy for every response; the page adds its style nonce.
 const csp = "default-src 'none'; script-src 'self'; style-src 'self'%s; font-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
-// maxBody bounds a request body; the largest legitimate one is a comment.
+// maxBody bounds a request body; the largest legitimate one is an edit of a
+// description, which carries the old text and the new.
 const maxBody = 64 << 10
 
 // Server serves one tracker to one person.
@@ -154,11 +159,16 @@ func (s *Server) routes(mux *http.ServeMux) {
 		assets.ServeHTTP(w, r)
 	})
 	mux.HandleFunc("GET /{$}", s.page)
+	for _, path := range viewPaths {
+		mux.HandleFunc("GET "+path, s.page)
+	}
 	mux.HandleFunc("GET /items/{id}", s.page)
 	mux.HandleFunc("GET /api/meta", s.meta)
 	mux.HandleFunc("GET /api/items", s.items)
 	mux.HandleFunc("GET /api/items/{id}", s.item)
+	mux.HandleFunc("GET /api/epics", s.epics)
 	mux.HandleFunc("POST /api/items/{id}/status", s.setStatus)
+	mux.HandleFunc("POST /api/items/{id}/edit", s.edit)
 	mux.HandleFunc("POST /api/items/{id}/comments", s.comment)
 	mux.HandleFunc("POST /api/tasks", s.addTask)
 }
@@ -259,10 +269,13 @@ func notice(w http.ResponseWriter, status int, title, body string) {
 	_, _ = fmt.Fprintf(w, noticePage, html.EscapeString(title), nonce, html.EscapeString(title), body)
 }
 
+// viewPaths are the UI's own addresses beside the board at / and the items.
+var viewPaths = []string{"/list", "/epics"}
+
 // isPage reports whether a path is one the application shell answers, so a
 // printed or linked URL with the token lands where it points.
 func isPage(path string) bool {
-	return path == "/" || (strings.HasPrefix(path, "/items/") && !strings.Contains(path[len("/items/"):], "/"))
+	return path == "/" || slices.Contains(viewPaths, path) || (strings.HasPrefix(path, "/items/") && !strings.Contains(path[len("/items/"):], "/"))
 }
 
 func (s *Server) valid(t string) bool {
@@ -278,7 +291,7 @@ func Title(name string) string {
 	return name + " - taskroll"
 }
 
-// page is the application shell, for the root and for an item's own URL.
+// page is the application shell, for the views and for an item's own URL.
 // The token and a fresh style nonce reach the script through meta tags it
 // reads, never through inline script. The title is the project's from the
 // first paint; a tracker that does not read leaves it plain, and the UI
@@ -335,7 +348,7 @@ type Meta struct {
 	Epics    []taskroll.EpicSummary `json:"epics"`
 	Fields   []taskroll.FieldSpec   `json:"fields"`
 	Markers  []taskroll.MarkerSpec  `json:"markers"`
-	Series   map[string][]string    `json:"series"` // epic id -> id prefixes its tasks use
+	Series   map[string][]string    `json:"series"` // epic id -> id prefixes its tasks use, most used first
 }
 
 func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
@@ -351,16 +364,24 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
 	labels := map[string]bool{}
 	types := map[string]bool{}
 	for _, f := range x.Files {
+		uses := map[string]int{}
 		for _, it := range f.Items {
 			types[it.Type] = true
 			for _, l := range it.Labels {
 				labels[l] = true
 			}
 			if f.IsEpic() {
-				if pre := taskroll.Prefix(it.ID); pre != "" && !slices.Contains(m.Series[f.Epic.ID], pre) {
-					m.Series[f.Epic.ID] = append(m.Series[f.Epic.ID], pre)
+				if pre := taskroll.Prefix(it.ID); pre != "" {
+					uses[pre]++
 				}
 			}
+		}
+		// A task keeps its id when it moves, so an epic can hold a few of
+		// another's series; the one it uses most is its own.
+		if len(uses) > 0 {
+			m.Series[f.Epic.ID] = slices.SortedFunc(maps.Keys(uses), func(a, b string) int {
+				return cmp.Or(cmp.Compare(uses[b], uses[a]), cmp.Compare(a, b))
+			})
 		}
 	}
 	for l := range labels {
@@ -379,6 +400,31 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, m)
 }
 
+// Epic is a live epic as the epics view shows it.
+type Epic struct {
+	taskroll.EpicSummary
+	Intro string `json:"intro,omitempty"`
+}
+
+func (s *Server) epics(w http.ResponseWriter, _ *http.Request) {
+	_, x, err := s.index()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	intro := map[string]string{}
+	for _, f := range x.Files {
+		intro[f.Epic.ID] = f.Epic.Intro
+	}
+	out := []Epic{}
+	for _, e := range x.Epics() {
+		if e.Archived == "" {
+			out = append(out, Epic{e, intro[e.ID]})
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 // Row is an item with the joins a reader of one record cannot compute.
 type Row struct {
 	taskroll.Item
@@ -387,7 +433,11 @@ type Row struct {
 	BlockedBy  []string `json:"blocked_by,omitempty"`
 	Conditions []string `json:"conditions,omitempty"`
 	Dependents []string `json:"dependents,omitempty"`
-	URL        string   `json:"url,omitempty"` // where the item reads in a repository browser
+	// Refs maps an entry of depends or closes to the item it names. One that
+	// is not here is a condition in words. What an id looks like is the
+	// core's to know, not the UI's.
+	Refs map[string]string `json:"refs,omitempty"`
+	URL  string            `json:"url,omitempty"` // where the item reads in a repository browser
 }
 
 func rowFor(p *taskroll.Project, x *taskroll.Index, it taskroll.Item) Row {
@@ -395,6 +445,14 @@ func rowFor(p *taskroll.Project, x *taskroll.Index, it taskroll.Item) Row {
 	r := Row{Item: it, Epic: x.EpicOf(it.ID), Ready: x.Ready(it), Dependents: x.Dependents(it.ID), URL: p.URL(x, it)}
 	if it.Open() {
 		r.BlockedBy, r.Conditions = ids, prose
+	}
+	for _, ref := range slices.Concat(it.Depends, it.Closes) {
+		if id, ok := x.Ref(ref); ok {
+			if r.Refs == nil {
+				r.Refs = map[string]string{}
+			}
+			r.Refs[ref] = id
+		}
 	}
 	return r
 }
@@ -460,8 +518,19 @@ func (s *Server) item(w http.ResponseWriter, r *http.Request) {
 }
 
 // writeResult answers a write: the record as it now reads, or why not.
-// Validation failures are the client's to fix; anything else is ours.
+// Validation failures are the client's to fix; anything else is ours. An
+// edit begun from a value that has changed since gets the item as it is now.
 func (s *Server) writeResult(w http.ResponseWriter, it taskroll.Item, err error) {
+	if stale := (*staleError)(nil); errors.As(err, &stale) {
+		body := map[string]any{"error": err.Error()}
+		if p, x, err := s.index(); err == nil {
+			if now, ok := x.Get(stale.id); ok {
+				body["item"] = rowFor(p, x, now)
+			}
+		}
+		writeJSON(w, http.StatusConflict, body)
+		return
+	}
 	if err != nil {
 		status := http.StatusUnprocessableEntity
 		if errors.Is(err, taskroll.ErrNotInitialised) {
@@ -480,8 +549,9 @@ func (s *Server) writeResult(w http.ResponseWriter, it taskroll.Item, err error)
 
 func (s *Server) setStatus(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Status string `json:"status"`
-		On     string `json:"on,omitempty"`
+		Status string  `json:"status"`
+		On     string  `json:"on,omitempty"`
+		From   *string `json:"from,omitempty"` // the status the page showed
 	}
 	if err := decode(r, &req); err != nil {
 		fail(w, http.StatusBadRequest, err)
@@ -492,7 +562,14 @@ func (s *Server) setStatus(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, err)
 		return
 	}
-	it, err := p.Store(who(r).actor).SetStatus(r.PathValue("id"), req.Status, req.On)
+	store := p.Store(who(r).actor)
+	store.If = func(it taskroll.Item, _ string) error {
+		if req.From != nil && *req.From != it.Status {
+			return &staleError{it.ID, "status"}
+		}
+		return nil
+	}
+	it, err := store.SetStatus(r.PathValue("id"), req.Status, req.On)
 	s.note(r, err, "status", r.PathValue("id"), req.Status, "--on="+req.On)
 	s.writeResult(w, it, err)
 }

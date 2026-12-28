@@ -107,6 +107,8 @@ func TestServerRunsTheSameCommands(t *testing.T) {
 		{"add", "--epic", "epic-1-catalog"},
 		{"status", "CO-005", "in_progress"}, {"done", "CO-005", "--on", "2026-10-02"}, {"done", "NO-999"},
 		{"edit", "CAT-004", "--title", "-- a title; $(with) 'quotes' ✓", "--add-label", "x,y"},
+		{"edit", "CAT-003", "--epic", "epic-2-platform", "--size", "S"}, {"edit", "CAT-003", "--epic", "epic-9-none"}, {"edit", "TD-001", "--epic", "epic-0-checkout"},
+		{"add", "--epic", "epic-1-catalog", "--series", "CAT", "--title", "After a move"}, {"list", "--epic", "epic-2-platform"},
 		{"comment", "CAT-004", "--body", "Two\nlines."},
 		{"epic", "new", "--slug", "more", "--title", "More"},
 		{"new", "opportunity", "--title", "Gift cards", "--source", "customer", "--body-file", body},
@@ -267,6 +269,31 @@ func TestSetupAndBrowserLogin(t *testing.T) {
 	r.tr("epic", "new", "--slug", "first", "--title", "First")
 	r.tr("add", "--epic", "epic-0-first", "--id", "FST-001", "--title", "It works")
 	want(t, r.tr("show", "FST-001"), "It works", server+"/FST-001")
+
+	// The board edits the same task, and says so when the command changed it
+	// first.
+	_, rest, _ := strings.Cut(fetch(t, browser, server+"/list?text=works"), `name="taskroll-token" content="`)
+	csrf, _, _ := strings.Cut(rest, `"`)
+	edit := func(body string) int {
+		req, _ := http.NewRequest(http.MethodPost, server+"/api/items/FST-001/edit", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", server)
+		req.Header.Set("X-Taskroll-Token", csrf)
+		res, err := browser.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		return res.StatusCode
+	}
+	if code := edit(`{"title":{"from":"It works","to":"It works on the board"}}`); code != http.StatusOK {
+		t.Errorf("an edit on the board: %d", code)
+	}
+	r.tr("edit", "FST-001", "--title", "Renamed by the command")
+	if code := edit(`{"title":{"from":"It works on the board","to":"Mine"}}`); code != http.StatusConflict {
+		t.Errorf("an edit over a newer title: %d", code)
+	}
+	want(t, r.tr("show", "FST-001"), "Renamed by the command")
 }
 
 // startServer runs `server` on the settings in the repository's home.

@@ -6,16 +6,17 @@ import { ItemBadges } from "./ItemBadges";
 
 interface Props {
   rows: Row[];
+  only: Status | ""; // the status filtered on, which leaves one column
   showDone: boolean;
   hiddenDone: number; // done items older than the recent window, left out
   onShowAllDone: () => void;
   onOpen: (id: string) => void;
-  onMove: (id: string, status: Status) => void;
+  onMove: (row: Row, status: Status) => void;
 }
 
-export function Board({ rows, showDone, hiddenDone, onShowAllDone, onOpen, onMove }: Props) {
+export function Board({ rows, only, showDone, hiddenDone, onShowAllDone, onOpen, onMove }: Props) {
   const [over, setOver] = useState<Status | null>(null);
-  const statuses = BOARD_STATUSES;
+  const statuses = only ? [only] : BOARD_STATUSES;
   return (
     <div className="grid min-h-0 flex-1 auto-cols-[minmax(17rem,24rem)] grid-flow-col justify-start gap-4 overflow-x-auto pb-2">
       {statuses.map((status) => {
@@ -38,7 +39,7 @@ export function Board({ rows, showDone, hiddenDone, onShowAllDone, onOpen, onMov
               setOver(null);
               const id = e.dataTransfer.getData("text/plain");
               const row = rows.find((r) => r.id === id);
-              if (row && row.status !== status) onMove(id, status);
+              if (row && row.status !== status) onMove(row, status);
             }}
           >
             <header className="flex items-center gap-2 px-3 py-2.5 text-sm font-medium">

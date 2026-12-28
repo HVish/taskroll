@@ -342,6 +342,78 @@ func TestDemoWritesAndMerges(t *testing.T) {
 	want(t, r.tr("list", "--type", "debt"), "TD-003")
 }
 
+// One branch moves a task to another epic. Git merges each epic's file on
+// its own, so what the other branch did to the task decides the outcome.
+func TestMovesMergeOrStop(t *testing.T) {
+	r := demoRepo(t)
+	r.tr("config", "merge-driver")
+	r.git("add", "-A")
+	r.git("commit", "-qm", "merge driver")
+	branch := func(name string, commands ...[]string) {
+		t.Helper()
+		r.git("switch", "-qc", name, "main")
+		for _, c := range commands {
+			r.tr(c...)
+		}
+		r.git("commit", "-qam", name)
+	}
+	branch("move", []string{"edit", "CO-005", "--epic", "epic-1-catalog"})
+	branch("beside", []string{"status", "CO-004", "in_progress"}, []string{"add", "--epic", "epic-1-catalog", "--series", "CAT", "--title", "New"})
+	branch("change", []string{"edit", "CO-005", "--title", "Saved addresses, encrypted"})
+	branch("elsewhere", []string{"edit", "CO-005", "--epic", "epic-2-platform"})
+
+	// Work beside the moved task merges, whichever side is ours.
+	for _, c := range [][2]string{{"move", "beside"}, {"beside", "move"}} {
+		r.git("switch", "-q", "--detach", c[0])
+		r.git("merge", "-q", "--no-edit", c[1])
+		r.tr("index")
+		want(t, r.tr("index", "--check"), "up to date")
+		want(t, r.tr("show", "CO-005"), "epic:       epic-1-catalog")
+		want(t, r.tr("show", "CO-004"), "in_progress")
+		r.git("reset", "-q", "--hard")
+	}
+
+	// A change to the moved task stops the merge. The task is in one file,
+	// and the change is under an id of its own.
+	for _, c := range [][2]string{{"move", "change"}, {"change", "move"}} {
+		r.git("switch", "-q", "--detach", c[0])
+		out, err := r.cmd("git", "merge", "--no-edit", c[1])
+		if err == nil {
+			t.Fatalf("%v merged silently:\n%s", c, out)
+		}
+		want(t, out, "CO-005 moved to epic-1-catalog", "(title)", "CO-005.1")
+		r.tr("index")
+		want(t, r.tr("show", "CO-005"), "epic:       epic-1-catalog", "Saved addresses for signed-in shoppers")
+		want(t, r.tr("show", "CO-005.1"), "epic:       epic-0-checkout", "Saved addresses, encrypted", "Merge conflict")
+		r.tr("edit", "CO-005", "--title", "Saved addresses, encrypted")
+		r.tr("status", "CO-005.1", "dropped")
+		r.git("add", "-A")
+		r.git("commit", "-qm", "merged")
+		want(t, r.tr("index", "--check"), "up to date")
+	}
+
+	// Moved to two epics, the task is in both files: git stops, and every
+	// command refuses until a person deletes one line.
+	r.git("switch", "-q", "--detach", "move")
+	out, err := r.cmd("git", "merge", "--no-edit", "elsewhere")
+	if err == nil {
+		t.Fatalf("a task moved to two epics merged silently:\n%s", out)
+	}
+	want(t, out, "CO-005 moved to epic-1-catalog on our side and to epic-2-platform on theirs", "delete its line from one")
+	want(t, r.fails("list"), "CO-005 is also in")
+	path := filepath.Join(r.dir, "docs", "tasks", "data", "epic-2-platform.jsonl")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := regexp.MustCompile(`(?m)^\{"id":"CO-005".*\n`).ReplaceAllString(string(raw), "")
+	if err := os.WriteFile(path, []byte(kept), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.tr("index")
+	want(t, r.tr("show", "CO-005"), "epic:       epic-1-catalog")
+}
+
 func TestDemoServe(t *testing.T) {
 	r := demoRepo(t)
 	c := exec.Command(bin, "serve")
@@ -438,8 +510,19 @@ func TestDemoServe(t *testing.T) {
 		t.Fatalf("a comment from the page: %d", code)
 	}
 
+	r.tr("edit", "CO-005", "--title", "Saved cards")
+	if code := post("/api/items/CO-005/edit", `{"title":{"from":"Saved addresses for signed-in shoppers","to":"Mine"}}`, true, base); code != http.StatusConflict {
+		t.Fatalf("an edit over a newer title: %d", code)
+	}
+	if code := post("/api/items/CO-005/edit", `{"title":{"from":"Saved cards","to":"Mine"}}`, false, base); code != http.StatusForbidden {
+		t.Fatalf("an edit without the token header: %d", code)
+	}
+	if code := post("/api/items/CO-005/edit", `{"title":{"from":"Saved cards","to":"Saved cards and addresses"},"epic":{"from":"epic-0-checkout","to":"epic-2-platform"}}`, true, base); code != http.StatusOK {
+		t.Fatalf("an edit from the page: %d", code)
+	}
+
 	// The web's writes are the CLI's writes: same records, views regenerated.
-	want(t, r.tr("show", "CO-005"), "in_progress", "From the board.")
+	want(t, r.tr("show", "CO-005"), "in_progress", "From the board.", "Saved cards and addresses", "epic:       epic-2-platform")
 	want(t, r.tr("index", "--check"), "up to date")
 }
 
@@ -471,6 +554,7 @@ func TestNewerMinorSettingsSurviveEveryWrite(t *testing.T) {
 		{"add", "--epic", "epic-0-checkout", "--series", "CO", "--title", "Apple Pay", "--size", "M"},
 		{"status", "CO-005", "in_progress"},
 		{"edit", "CO-005", "--title", "Saved cards"},
+		{"edit", "CO-005", "--epic", "epic-1-catalog"},
 		{"comment", "CO-005", "--body", "Design is ready."},
 		{"done", "CO-005", "--on", "2026-10-01"},
 		{"new", "debt", "--title", "Cart totals computed twice", "--area", "checkout", "--size", "S", "--body", "Twice."},

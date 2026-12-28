@@ -5,7 +5,9 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { api, type AccessToken } from "@/lib/api";
+import { SIGNED_OUT_PATH } from "@/lib/route";
 
 const day = (s?: string) => (s ? new Date(s).toLocaleDateString(undefined, { dateStyle: "medium" }) : "never");
 
@@ -17,7 +19,7 @@ export function AccountMenu({ actor, onError }: { actor: string; onError: (msg: 
   const signOut = async () => {
     try {
       await api.logout();
-      window.location.assign("/signed-out");
+      window.location.assign(SIGNED_OUT_PATH);
     } catch (e) {
       onError((e as Error).message);
     }
@@ -27,11 +29,11 @@ export function AccountMenu({ actor, onError }: { actor: string; onError: (msg: 
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="outline" aria-label={`Account: ${actor}`}>
-            <UserRound data-icon="inline-start" /> <span className="max-w-[10rem] truncate">{actor}</span>
-          </Button>
+          <SidebarMenuButton aria-label={`Account: ${actor}`}>
+            <UserRound /> <span>{actor}</span>
+          </SidebarMenuButton>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="min-w-44">
+        <DropdownMenuContent align="start" side="top" className="min-w-44">
           <DropdownMenuItem onSelect={() => setOpen(true)}>
             <KeyRound /> Access tokens
           </DropdownMenuItem>

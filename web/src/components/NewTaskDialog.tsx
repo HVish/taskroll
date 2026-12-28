@@ -33,8 +33,7 @@ export function NewTaskDialog({ open, meta, defaultEpic, onOpenChange, onCreated
 
   const pickEpic = (id: string) => {
     setEpic(id);
-    const s = meta.series[id] ?? [];
-    setSeries(s.length === 1 ? s[0] : "");
+    setSeries(meta.series[id]?.[0] ?? "");
   };
 
   useEffect(() => {
