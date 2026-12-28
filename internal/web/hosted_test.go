@@ -1,0 +1,457 @@
+package web
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"golang.org/x/oauth2"
+
+	"github.com/hvish/taskroll/internal/oidctest"
+)
+
+type hostedFixture struct {
+	*oidctest.Provider
+	h    *Hosted
+	url  string
+	data string
+}
+
+func hosted(t *testing.T) *hostedFixture {
+	t.Helper()
+	p := oidctest.New(t)
+	local, _ := fixture(t)
+	f := &hostedFixture{Provider: p, data: filepath.Join(t.TempDir(), "server")}
+	srv := httptest.NewUnstartedServer(nil)
+	f.url = "http://" + srv.Listener.Addr().String()
+	h, err := NewHosted(HostedConfig{URL: f.url, Issuer: p.URL, ClientID: "taskroll-client", ClientSecret: "s3cret", Accounts: []string{"7"},
+		State: f.data, Open: local.Open, Run: func(actor string, args []string) (string, bool, error) {
+			return actor + ": " + strings.Join(args, " "), args[0] != "list", nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.h = h
+	srv.Config.Handler = h.Handler()
+	srv.Start()
+	t.Cleanup(srv.Close)
+	return f
+}
+
+// browser is a client with its own cookies.
+func browser(t *testing.T) *http.Client {
+	t.Helper()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &http.Client{Jar: jar}
+}
+
+func get(t *testing.T, c *http.Client, u string) (int, string, string) {
+	t.Helper()
+	res, err := c.Get(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	b, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(b), res.Request.URL.String()
+}
+
+// csrfOf reads the page's write token, as the UI does.
+func csrfOf(page string) string {
+	_, rest, _ := strings.Cut(page, `name="taskroll-token" content="`)
+	v, _, _ := strings.Cut(rest, `"`)
+	return v
+}
+
+func post(t *testing.T, c *http.Client, u, body string, header map[string]string) (int, string) {
+	t.Helper()
+	r, err := http.NewRequest(http.MethodPost, u, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Content-Type", "application/json")
+	for k, v := range header {
+		r.Header.Set(k, v)
+	}
+	res, err := c.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	b, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(b)
+}
+
+func TestHostedSignIn(t *testing.T) {
+	f := hosted(t)
+	c := browser(t)
+	// A link to an item goes through the sign-in and lands on the item.
+	status, page, at := get(t, c, f.url+"/d-001")
+	if status != 200 || at != f.url+"/items/D-001" || csrfOf(page) == "" {
+		t.Fatalf("link: %d at %s\n%s", status, at, page)
+	}
+	if _, meta, _ := get(t, c, f.url+"/api/meta"); !strings.Contains(meta, `"actor":"robin"`) || !strings.Contains(meta, `"hosted":true`) {
+		t.Fatalf("meta: %s", meta)
+	}
+	write := map[string]string{"X-Taskroll-Token": csrfOf(page), "Origin": f.url}
+	if status, body := post(t, c, f.url+"/api/items/D-001/status", `{"status":"done"}`, write); status != 200 || !strings.Contains(body, `"closed_by":"robin"`) {
+		t.Fatalf("write: %d %s", status, body)
+	}
+	for name, h := range map[string]map[string]string{
+		"no token":     {"Origin": f.url},
+		"wrong token":  {"Origin": f.url, "X-Taskroll-Token": "x"},
+		"other origin": {"Origin": "https://evil.example", "X-Taskroll-Token": csrfOf(page)},
+		"no origin":    {"X-Taskroll-Token": csrfOf(page)},
+	} {
+		if status, _ := post(t, c, f.url+"/api/items/D-001/status", `{"status":"todo"}`, h); status != http.StatusForbidden {
+			t.Errorf("%s: %d", name, status)
+		}
+	}
+	if status, _ := post(t, c, f.url+"/api/logout", `{}`, write); status != 200 {
+		t.Fatalf("logout: %d", status)
+	}
+	if status, _, _ := get(t, c, f.url+"/api/items"); status != http.StatusUnauthorized {
+		t.Errorf("after logout: %d", status)
+	}
+	log, err := os.ReadFile(filepath.Join(f.data, "audit.jsonl"))
+	if err != nil || !strings.Contains(string(log), `"args":["status","D-001","done"`) || !strings.Contains(string(log), "sign-in") {
+		t.Errorf("audit: %v\n%s", err, log)
+	}
+	// The provider's access token is nowhere in what the server keeps.
+	for _, file := range []string{"audit.jsonl", "tokens.json"} {
+		if raw, _ := os.ReadFile(filepath.Join(f.data, file)); strings.Contains(string(raw), "PROVIDER-ACCESS") {
+			t.Errorf("%s holds the provider's access token", file)
+		}
+	}
+}
+
+func TestHostedRefusesSignIn(t *testing.T) {
+	other, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		breaks func(p *oidctest.Provider)
+		want   int
+		says   string
+	}{
+		"an account not listed": {func(p *oidctest.Provider) { p.Subject = "8" }, http.StatusForbidden, "account id <code>8</code>"},
+		"a name is not an id": {func(p *oidctest.Provider) {
+			p.Subject = "8"
+			p.Tamper = func(m map[string]any) { m["preferred_username"] = "7" }
+		}, http.StatusForbidden, "no access"},
+		"another nonce":  {func(p *oidctest.Provider) { p.Tamper = func(m map[string]any) { m["nonce"] = "x" } }, http.StatusBadGateway, "could not be verified"},
+		"another client": {func(p *oidctest.Provider) { p.Tamper = func(m map[string]any) { m["aud"] = "else" } }, http.StatusBadGateway, "could not be verified"},
+		"another issuer": {func(p *oidctest.Provider) { p.Tamper = func(m map[string]any) { m["iss"] = "https://evil.example" } }, http.StatusBadGateway, "could not be verified"},
+		"expired":        {func(p *oidctest.Provider) { p.Tamper = func(m map[string]any) { m["exp"] = 1 } }, http.StatusBadGateway, "could not be verified"},
+		"another signer": {func(p *oidctest.Provider) { p.Signer = other }, http.StatusBadGateway, "could not be verified"},
+		"markup in the name": {func(p *oidctest.Provider) {
+			p.Subject = "8"
+			p.Tamper = func(m map[string]any) { m["preferred_username"] = "<script>x" }
+		}, http.StatusForbidden, "&lt;script&gt;x"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := hosted(t)
+			c.breaks(f.Provider)
+			b := browser(t)
+			status, body, _ := get(t, b, f.url+"/")
+			if status != c.want || !strings.Contains(body, c.says) {
+				t.Errorf("%d, want %d with %q:\n%s", status, c.want, c.says, body)
+			}
+			if status, _, _ := get(t, b, f.url+"/api/items"); status != http.StatusUnauthorized {
+				t.Errorf("reads items: %d", status)
+			}
+		})
+	}
+}
+
+// An answer from the provider counts only in the browser that asked for it,
+// so nobody can be signed in to somebody else's account by a link.
+func TestHostedCallbackNeedsItsBrowser(t *testing.T) {
+	f := hosted(t)
+	first := browser(t)
+	first.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := first.Get(f.url + "/login?to=//evil.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	at, _ := url.Parse(res.Header.Get("Location"))
+	f.Asked = at.Query()
+	back := f.url + CallbackPath + "?code=c&state=" + url.QueryEscape(at.Query().Get("state"))
+	if status, _, _ := get(t, browser(t), back); status != http.StatusBadRequest {
+		t.Errorf("another browser: %d", status)
+	}
+	if status, _, _ := get(t, first, f.url+CallbackPath+"?code=c&state=x"); status != http.StatusBadRequest {
+		t.Errorf("another state: %d", status)
+	}
+	// The failed answer used the attempt up.
+	if status, _, _ := get(t, first, back); status != http.StatusBadRequest {
+		t.Errorf("after a failure: %d", status)
+	}
+	// A return address elsewhere is dropped.
+	res, err = first.Get(f.url + "/login?to=//evil.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	at, _ = url.Parse(res.Header.Get("Location"))
+	f.Asked = at.Query()
+	res, err = first.Get(f.url + CallbackPath + "?code=c&state=" + url.QueryEscape(at.Query().Get("state")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/" {
+		t.Errorf("return address: %d %s", res.StatusCode, res.Header.Get("Location"))
+	}
+}
+
+func TestHostedTokens(t *testing.T) {
+	f := hosted(t)
+	c := browser(t)
+	_, page, _ := get(t, c, f.url+"/")
+	write := map[string]string{"X-Taskroll-Token": csrfOf(page), "Origin": f.url}
+	status, body := post(t, c, f.url+"/api/tokens", `{"name":"laptop"}`, write)
+	var made struct{ ID, Token string }
+	if err := json.Unmarshal([]byte(body), &made); err != nil || status != 200 || made.Token == "" {
+		t.Fatalf("create: %d %s", status, body)
+	}
+	if status, _ := post(t, c, f.url+"/api/tokens", `{"name":"laptop"}`, write); status != http.StatusUnprocessableEntity {
+		t.Errorf("same name twice: %d", status)
+	}
+	if status, _ := post(t, c, f.url+"/api/tokens", `{"name":"a\nb"}`, write); status != http.StatusUnprocessableEntity {
+		t.Errorf("a name of two lines: %d", status)
+	}
+	raw, err := os.ReadFile(filepath.Join(f.data, "tokens.json"))
+	if err != nil || strings.Contains(string(raw), made.Token) {
+		t.Errorf("the file holds the token itself (%v)", err)
+	}
+	if fi, err := os.Stat(filepath.Join(f.data, "tokens.json")); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("tokens.json: %v %v", fi.Mode(), err)
+	}
+	bearer := map[string]string{"Authorization": "Bearer " + made.Token}
+	command := f.url + CommandPath
+	if status, body := post(t, http.DefaultClient, command, `{"args":["done","D-001"]}`, bearer); status != 200 || !strings.Contains(body, "robin (laptop): done D-001") {
+		t.Errorf("command: %d %s", status, body)
+	}
+	// A token runs commands and nothing else, and a session never does.
+	if status, _ := post(t, http.DefaultClient, f.url+"/api/tokens", `{"name":"more"}`, bearer); status != http.StatusUnauthorized {
+		t.Errorf("a token made a token: %d", status)
+	}
+	if status, _ := post(t, c, command, `{"args":["list"]}`, write); status != http.StatusUnauthorized {
+		t.Errorf("a session ran a command: %d", status)
+	}
+	if status, _ := post(t, http.DefaultClient, command, `{"args":["list"]}`, map[string]string{"Authorization": "Bearer "}); status != http.StatusUnauthorized {
+		t.Errorf("an empty token: %d", status)
+	}
+	// It survives a restart, and stops with its account or its revocation.
+	if _, err := NewHosted(f.h.cfg); err == nil || !strings.Contains(err.Error(), "another server") {
+		t.Errorf("two servers on one directory: %v", err)
+	}
+	f.h.Close()
+	next, err := NewHosted(f.h.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := next.tokens.use(made.Token, time.Now()); !ok {
+		t.Error("a restart lost the token")
+	}
+	f.h.cfg.Accounts = []string{"9"}
+	if status, _ := post(t, http.DefaultClient, command, `{"args":["list"]}`, bearer); status != http.StatusUnauthorized {
+		t.Errorf("after its account lost access: %d", status)
+	}
+	f.h.cfg.Accounts = []string{"7"}
+	if status, _ := post(t, c, f.url+"/api/tokens/"+made.ID+"/revoke", `{}`, write); status != 200 {
+		t.Errorf("revoke: %d", status)
+	}
+	if status, _ := post(t, http.DefaultClient, command, `{"args":["list"]}`, bearer); status != http.StatusUnauthorized {
+		t.Errorf("after revoking: %d", status)
+	}
+}
+
+func TestHostedSessionEnds(t *testing.T) {
+	f := hosted(t)
+	c := browser(t)
+	get(t, c, f.url+"/")
+	if status, _, _ := get(t, c, f.url+"/api/items"); status != 200 {
+		t.Fatalf("signed in: %d", status)
+	}
+	f.h.mu.Lock()
+	f.h.now = func() time.Time { return time.Now().Add(sessionLife + time.Minute) }
+	f.h.mu.Unlock()
+	if status, _, _ := get(t, c, f.url+"/api/items"); status != http.StatusUnauthorized {
+		t.Errorf("a week later: %d", status)
+	}
+}
+
+func TestHostedHost(t *testing.T) {
+	f := hosted(t)
+	for path, want := range map[string]int{"/healthz": 200, "/": http.StatusMisdirectedRequest, "/login": http.StatusMisdirectedRequest, CommandPath: http.StatusMisdirectedRequest} {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.Host = "evil.example"
+		w := httptest.NewRecorder()
+		f.h.Handler().ServeHTTP(w, r)
+		if w.Code != want {
+			t.Errorf("%s: %d, want %d", path, w.Code, want)
+		}
+	}
+}
+
+func TestHostedCookies(t *testing.T) {
+	h := &Hosted{}
+	c := h.cookie("session", "v", time.Hour)
+	if c.Name != "__Host-taskroll_session" || !c.Secure || !c.HttpOnly || c.Path != "/" || c.Domain != "" || c.SameSite != http.SameSiteLaxMode {
+		t.Errorf("%+v", c)
+	}
+}
+
+func TestItemURL(t *testing.T) {
+	for id, want := range map[string]string{"PAY-001": "https://t.example/PAY-001", "saved-cards": "https://t.example/items/saved-cards"} {
+		if got := ItemURL("https://t.example", id); got != want {
+			t.Errorf("%s: %s", id, got)
+		}
+	}
+}
+
+func TestHostedApproval(t *testing.T) {
+	f := hosted(t)
+	c := browser(t)
+	verifier := oauth2.GenerateVerifier()
+	q := url.Values{"port": {"40000"}, "state": {"0123456789abcdef"}, "challenge": {oauth2.S256ChallengeFromVerifier(verifier)}, "name": {"my laptop"}}
+	// The sign-in on the way there keeps what the command asked.
+	status, page, at := get(t, c, f.url+ApprovePath+"?"+q.Encode())
+	if status != 200 || at != f.url+ApprovePath+"?"+q.Encode() {
+		t.Fatalf("%d at %s", status, at)
+	}
+	write := map[string]string{"X-Taskroll-Token": csrfOf(page), "Origin": f.url}
+	ask := func(port int, name string) (int, string) {
+		body, _ := json.Marshal(map[string]any{"port": port, "state": q.Get("state"), "challenge": q.Get("challenge"), "name": name})
+		return post(t, c, f.url+"/api/approve", string(body), write)
+	}
+	code := func() string {
+		t.Helper()
+		status, body := ask(40000, "my laptop")
+		var reply struct{ Redirect string }
+		if err := json.Unmarshal([]byte(body), &reply); err != nil || status != 200 {
+			t.Fatalf("approve: %d %s", status, body)
+		}
+		u, err := url.Parse(reply.Redirect)
+		if err != nil || u.Host != "127.0.0.1:40000" || u.Query().Get("state") != q.Get("state") || u.Query().Get("iss") != f.url {
+			t.Fatalf("redirect: %s", reply.Redirect)
+		}
+		return u.Query().Get("code")
+	}
+	trade := func(code, verifier string) (int, string) {
+		body, _ := json.Marshal(ExchangeRequest{Code: code, Verifier: verifier})
+		status, raw := post(t, http.DefaultClient, f.url+ExchangePath, string(body), nil)
+		var reply ExchangeReply
+		_ = json.Unmarshal([]byte(raw), &reply)
+		return status, reply.Token
+	}
+	runs := func(token string) bool {
+		status, _ := post(t, http.DefaultClient, f.url+CommandPath, `{"args":["list"]}`, map[string]string{"Authorization": "Bearer " + token})
+		return status == 200
+	}
+
+	first := code()
+	status, one := trade(first, verifier)
+	if status != 200 || !runs(one) {
+		t.Fatalf("exchange: %d", status)
+	}
+	if status, _ := trade(first, verifier); status != http.StatusUnauthorized {
+		t.Errorf("a code used twice: %d", status)
+	}
+	stolen := code()
+	if status, _ := trade(stolen, oauth2.GenerateVerifier()); status != http.StatusUnauthorized {
+		t.Errorf("a code without its verifier: %d", status)
+	}
+	if status, _ := trade(stolen, verifier); status != http.StatusUnauthorized {
+		t.Errorf("a code after a wrong try: %d", status)
+	}
+	// Signing the same machine in again replaces its token.
+	if _, two := trade(code(), verifier); !runs(two) || runs(one) {
+		t.Error("the new token does not replace the old one")
+	}
+	late := code()
+	f.h.mu.Lock()
+	f.h.now = func() time.Time { return time.Now().Add(approvalLife + time.Second) }
+	f.h.mu.Unlock()
+	if status, _ := trade(late, verifier); status != http.StatusUnauthorized {
+		t.Errorf("a late code: %d", status)
+	}
+	if status, _ := ask(80, "x"); status != http.StatusUnprocessableEntity {
+		t.Errorf("a system port: %d", status)
+	}
+	if status, _ := ask(40000, "<b>"); status != http.StatusUnprocessableEntity {
+		t.Errorf("a name with markup: %d", status)
+	}
+	if status, _ := post(t, c, f.url+"/api/approve", `{}`, nil); status != http.StatusForbidden {
+		t.Errorf("an approval from another site: %d", status)
+	}
+}
+
+func TestReturnTo(t *testing.T) {
+	for raw, want := range map[string]string{
+		"/": "/", "/items/D-001": "/items/D-001", "/approve?name=a&port=1": "/approve?name=a&port=1", "/items/D-001?x=1": "/items/D-001",
+		"//evil.example": "", "https://evil.example/": "", "/api/items": "", "/login": "", "": "", "/\\evil.example": "",
+	} {
+		if got := returnTo(raw); got != want {
+			t.Errorf("%q: %q, want %q", raw, got, want)
+		}
+	}
+}
+
+// With no account listed the server runs, and admits nobody.
+func TestHostedNoAccounts(t *testing.T) {
+	f := hosted(t)
+	f.h.cfg.Accounts = nil
+	if status, body, _ := get(t, browser(t), f.url+"/"); status != http.StatusForbidden || !strings.Contains(body, "account id <code>7</code>") {
+		t.Errorf("%d %s", status, body)
+	}
+}
+
+// Strangers asking for the sign-in while the provider hangs share one
+// attempt and one failure, instead of a queue.
+func TestDiscoveryIsShared(t *testing.T) {
+	var asked atomic.Int32
+	release := make(chan struct{})
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		<-release
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	}))
+	defer idp.Close()
+	var d discovery
+	errs := make(chan error)
+	for range 20 {
+		go func() {
+			_, err := d.get(t.Context(), idp.URL)
+			errs <- err
+		}()
+	}
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	for range 20 {
+		if err := <-errs; err == nil {
+			t.Error("a provider that is down was found")
+		}
+	}
+	if _, err := d.get(t.Context(), idp.URL); err == nil || asked.Load() != 1 {
+		t.Errorf("asked %d times (%v)", asked.Load(), err)
+	}
+}

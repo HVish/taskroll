@@ -50,6 +50,7 @@ export interface EpicSummary {
 export interface Meta {
   name?: string;
   actor: string;
+  hosted?: boolean;
   statuses: Status[];
   sizes: string[] | null;
   types: string[] | null;
@@ -58,6 +59,13 @@ export interface Meta {
   fields: { key: string; label: string; pattern?: string }[] | null;
   markers: { label: string; marker: string }[] | null;
   series: Record<string, string[]>;
+}
+
+export interface AccessToken {
+  id: string;
+  name: string;
+  created: string;
+  used?: string;
 }
 
 export interface NewTask {
@@ -117,4 +125,10 @@ export const api = {
     call<Row>("/api/items/" + encodeURIComponent(id) + "/status", on ? { status, on } : { status }),
   comment: (id: string, body: string) => call<Row>("/api/items/" + encodeURIComponent(id) + "/comments", { body }),
   addTask: (t: NewTask) => call<Row>("/api/tasks", t),
+  // The rest exists on a hosted server only.
+  logout: () => call<object>("/api/logout", {}),
+  tokens: () => call<AccessToken[]>("/api/tokens"),
+  createToken: (name: string) => call<AccessToken & { token: string }>("/api/tokens", { name }),
+  approve: (a: { port: number; state: string; challenge: string; name: string }) => call<{ redirect: string }>("/api/approve", a),
+  revokeToken: (id: string) => call<AccessToken>("/api/tokens/" + encodeURIComponent(id) + "/revoke", {}),
 };

@@ -135,7 +135,7 @@ func (e *RecordError) Unwrap() error { return e.Err }
 func Decode(name string, raw []byte) (*File, error) {
 	f := &File{Path: name}
 	sc := bufio.NewScanner(bytes.NewReader(raw))
-	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+	sc.Buffer(make([]byte, 0, 64*1024), maxRecord)
 	line := 0
 	for sc.Scan() {
 		line++
@@ -177,6 +177,10 @@ func Decode(name string, raw []byte) (*File, error) {
 	return f, nil
 }
 
+// maxRecord bounds one record's line. A longer one would not read back, and
+// one that does not read stops every command, so none is ever written.
+const maxRecord = 16 << 20
+
 // Encode renders a file canonically: one record per line, keys in struct
 // order, no HTML escaping, newline-terminated. Every write goes through here,
 // so a change to one item is a one-line diff.
@@ -185,8 +189,12 @@ func Encode(f *File) ([]byte, error) {
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
 	for _, it := range f.Records() {
+		before := b.Len()
 		if err := enc.Encode(canonical(it)); err != nil {
 			return nil, err
+		}
+		if b.Len()-before >= maxRecord {
+			return nil, fmt.Errorf("%s would be larger than %d MiB, the most one item can hold", it.ID, maxRecord>>20)
 		}
 	}
 	return b.Bytes(), nil

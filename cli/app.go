@@ -43,16 +43,89 @@ func Commands(h Hooks) []*cobra.Command {
 		h.Invocation = "taskroll"
 	}
 	hooks = h
-	cmds := []*cobra.Command{
-		initCmd(), whoamiCmd(), configCmd(), fmtCmd(), listCmd(), showCmd(), statusCmd(), doneCmd(),
-		editCmd(), commentCmd(), velocityCmd(), mergeDriverCmd(), newEntryCmd(),
-		addCmd(), epicCmd(), indexCmd(), archiveCmd(), burndownCmd(), serveCmd(), upgradeCmd(),
-	}
+	tr := &tracker{}
+	cmds := append(tr.shared(), configCmd(tr), initCmd(), fmtCmd(), mergeDriverCmd(), indexCmd(), serveCmd(),
+		upgradeCmd(), serverCmd(), loginCmd(), logoutCmd())
+	server := serverHere()
 	for _, c := range cmds {
+		if server != "" {
+			sendTo(server, c, nil)
+		}
 		invocationIn(c)
 		withRecordHint(c)
 	}
 	return cmds
+}
+
+// tracker is what the shared commands work on: the one the working directory
+// belongs to, or, inside a server, the one it holds.
+type tracker struct {
+	served *served
+}
+
+// served is a server's side of one request.
+type served struct {
+	open  func() (*taskroll.Project, error)
+	actor string // who the token belongs to
+}
+
+// shared are the commands that mean the same wherever the tracker lives. In
+// a repository that names a server they run there; the rest are about files
+// in a repository, or about this machine.
+func (tr *tracker) shared() []*cobra.Command {
+	return []*cobra.Command{
+		tr.whoamiCmd(), tr.listCmd(), tr.showCmd(), tr.statusCmd(), tr.doneCmd(), tr.editCmd(), tr.commentCmd(),
+		tr.velocityCmd(), tr.newEntryCmd(), tr.addCmd(), tr.epicCmd(), tr.archiveCmd(), tr.burndownCmd(),
+	}
+}
+
+func (tr *tracker) project() (*taskroll.Project, error) {
+	if tr.served != nil {
+		return tr.served.open()
+	}
+	return project()
+}
+
+// writable opens the project and refuses one with no records.
+func (tr *tracker) writable() (*taskroll.Project, error) {
+	p, err := tr.project()
+	if err != nil {
+		return nil, err
+	}
+	if !p.Initialised() {
+		return nil, taskroll.ErrNotInitialised
+	}
+	return p, nil
+}
+
+// settings reads the tracker's settings, for flags built from them; the
+// defaults when there is none.
+func (tr *tracker) settings() taskroll.Settings {
+	if p, err := tr.project(); err == nil {
+		return p.Settings
+	}
+	return taskroll.DefaultSettings()
+}
+
+func (tr *tracker) dir() (string, error) {
+	if tr.served != nil {
+		p, err := tr.served.open()
+		if err != nil {
+			return "", err
+		}
+		return p.Dir, nil
+	}
+	return trackerDir()
+}
+
+// actor is who the current command acts as. The tracker directory sits in
+// the repository, so git config resolves against it; a server knows whose
+// token it was given.
+func (tr *tracker) actor(dir string) string {
+	if tr.served != nil {
+		return tr.served.actor
+	}
+	return taskroll.Actor(dir)
 }
 
 // withRecordHint adds to a record that does not read how to get past it:
@@ -115,6 +188,9 @@ func trackerDir() (string, error) {
 	}
 	root, cfg, err := taskroll.FindConfig(wd)
 	if err == nil {
+		if cfg.Server != "" {
+			return "", onServer(cfg.Server)
+		}
 		return filepath.Join(root, filepath.FromSlash(cfg.Dir)), nil
 	}
 	if !errors.Is(err, taskroll.ErrNoConfig) {
@@ -167,31 +243,6 @@ func warn(w *os.File, format string, a ...any) {
 	_, _ = fmt.Fprintln(w, msg)
 }
 
-// writable opens the project and refuses one with no records.
-func writable() (*taskroll.Project, error) {
-	p, err := project()
-	if err != nil {
-		return nil, err
-	}
-	if !p.Initialised() {
-		return nil, taskroll.ErrNotInitialised
-	}
-	return p, nil
-}
-
-// settingsHere reads the settings of the tracker the working directory
-// belongs to, for flags built from them; the defaults when there is none.
-func settingsHere() taskroll.Settings {
-	if p, err := project(); err == nil {
-		return p.Settings
-	}
-	return taskroll.DefaultSettings()
-}
-
-// actor is who the current command acts as. The tracker directory sits in
-// the repository, so git config resolves against it.
-func actor(dir string) string { return taskroll.Actor(dir) }
-
 // regenerated is what a write prints: the store rendered every view before
 // it released the lock.
 func regenerated(o out) { o.line("regenerated the generated files") }
@@ -239,7 +290,7 @@ func addFieldFlags(cmd *cobra.Command, s taskroll.Settings, what string, markers
 	return ff
 }
 
-func addCmd() *cobra.Command {
+func (tr *tracker) addCmd() *cobra.Command {
 	var t taskroll.NewTask
 	var depends, closes string
 	var setFields []string
@@ -253,9 +304,9 @@ func addCmd() *cobra.Command {
 		Example: "  TRACKER add --epic epic-2-payments --series PAY --title 'Refunds' --size M --depends PAY-001",
 		Args:    cobra.NoArgs,
 	}
-	ff := addFieldFlags(cmd, settingsHere(), "", true)
+	ff := addFieldFlags(cmd, tr.settings(), "", true)
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
-		p, err := writable()
+		p, err := tr.writable()
 		if err != nil {
 			return err
 		}
@@ -278,7 +329,7 @@ func addCmd() *cobra.Command {
 				t.Labels = append(t.Labels, label)
 			}
 		}
-		it, err := p.AddTask(actor(p.Dir), t)
+		it, err := p.AddTask(tr.actor(p.Dir), t)
 		if err != nil {
 			return err
 		}
@@ -304,7 +355,7 @@ func addCmd() *cobra.Command {
 	return cmd
 }
 
-func epicCmd() *cobra.Command {
+func (tr *tracker) epicCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "epic",
 		Short: "Create and list epics",
@@ -320,11 +371,11 @@ func epicCmd() *cobra.Command {
 		Example: "  TRACKER epic new --slug payments --title 'Payments' --intro 'Checkout and refunds.'",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			p, err := writable()
+			p, err := tr.writable()
 			if err != nil {
 				return err
 			}
-			id, err := p.CreateEpic(actor(p.Dir), e)
+			id, err := p.CreateEpic(tr.actor(p.Dir), e)
 			if err != nil {
 				return err
 			}
@@ -339,7 +390,7 @@ func epicCmd() *cobra.Command {
 	newCmd.Flags().StringArrayVar(&e.Intro, "intro", nil, "an intro paragraph; repeat for more")
 	_ = newCmd.MarkFlagRequired("slug")
 	_ = newCmd.MarkFlagRequired("title")
-	cmd.AddCommand(newCmd, epicListCmd())
+	cmd.AddCommand(newCmd, tr.epicListCmd())
 	return cmd
 }
 
@@ -424,7 +475,7 @@ func runIndex(o out, check bool) error {
 	return nil
 }
 
-func archiveCmd() *cobra.Command {
+func (tr *tracker) archiveCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "archive [version]",
 		Short: "Sweep closed entries and completed epics into the quarterly archive",
@@ -437,7 +488,7 @@ func archiveCmd() *cobra.Command {
 			if len(args) == 1 && args[0] != "" {
 				version = args[0]
 			}
-			p, err := writable()
+			p, err := tr.writable()
 			if err != nil {
 				return err
 			}
@@ -461,7 +512,7 @@ func archiveCmd() *cobra.Command {
 	}
 }
 
-func burndownCmd() *cobra.Command {
+func (tr *tracker) burndownCmd() *cobra.Command {
 	var o taskroll.BurndownOptions
 	var period string
 	var fyStart int
@@ -480,7 +531,7 @@ func burndownCmd() *cobra.Command {
 			"  TRACKER burndown --since 2026-07-01 --until 2026-08-31",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			p, err := project()
+			p, err := tr.project()
 			if err != nil {
 				return err
 			}

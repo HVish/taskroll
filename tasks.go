@@ -240,6 +240,9 @@ func (p *Project) CreateEpic(actor string, e NewEpic) (string, error) {
 	if !labelShape.MatchString(e.Slug) {
 		return "", fmt.Errorf("slug %q is not lower-case words joined by hyphens, e.g. auth-provisioning", e.Slug)
 	}
+	if err := checkSlug(e.Slug); err != nil {
+		return "", err
+	}
 	title := strings.TrimSpace(e.Title)
 	if title == "" || strings.ContainsAny(title, "\n\r") {
 		return "", fmt.Errorf("an epic needs a one-line title")

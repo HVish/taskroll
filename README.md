@@ -29,8 +29,17 @@ Hand-edited markdown task lists drift: two branches renumber the same task, a st
 
 ## Start a tracker in a repository
 
+Download the binary for your machine from the [latest release](https://github.com/hvish/taskroll/releases/latest) (`darwin` is macOS, `amd64` is Intel):
+
 ```sh
-go install github.com/hvish/taskroll/cmd/taskroll@latest   # or build it: go build ./cmd/taskroll
+f=taskroll-darwin-arm64             # or darwin-amd64, linux-arm64, linux-amd64
+curl -fLO "https://github.com/hvish/taskroll/releases/latest/download/{$f,checksums.txt}"
+grep "$f\$" checksums.txt | shasum -a 256 -c && sudo install -m 755 "$f" /usr/local/bin/taskroll
+```
+
+With Go, `go install github.com/hvish/taskroll/cmd/taskroll@latest` does the same. Then:
+
+```sh
 cd your-repo
 taskroll init                       # writes .taskroll.json and docs/tasks/ (use --dir for elsewhere)
 taskroll config user 'Your Name'    # optional; defaults to git config user.name
@@ -118,6 +127,60 @@ A board (drag a card to change its status; the Done column shows the last 14 day
 
 It is for one person on their own machine: it listens on 127.0.0.1 only, needs the per-session token in the printed URL, refuses other hosts and origins, and runs under a strict Content-Security-Policy with no inline script (the one inline style its components need is admitted by a per-page nonce).
 
+## Hosting a tracker
+
+A tracker lives in the repository by default, and that needs no server, account or network. When several people, machines or agents should share one list without merging it, put it on a server instead:
+
+| | In the repository | On a server |
+| --- | --- | --- |
+| `.taskroll.json` | `{"dir": "docs/tasks"}` | `{"server": "https://tasks.example.com"}` |
+| Signing in | none | OpenID Connect in the browser, an access token for the commands |
+| Works offline | yes | no |
+| History of changes | git | the server's log |
+
+A tracker has one home. Nothing syncs between the two, so there is never a second copy to reconcile. The files are the same in both, so moving is a copy: put the tracker directory in the server's data directory, or back into a repository.
+
+**Run the server.** It speaks plain HTTP and belongs behind a proxy that adds HTTPS and passes the `Host` header on. Register `https://tasks.example.com/login/callback` as the redirect address with your OpenID Connect provider (Forgejo, GitLab, Keycloak and the like), then:
+
+```sh
+taskroll server setup               # asks for the address, the provider and the client secret
+taskroll server
+```
+
+`setup` checks the provider, makes an empty tracker if there is none, and writes `~/.taskroll/server.json`; run it again to change something. Nobody gets in until you list them: sign in once, the page shows your account's id, and `taskroll server setup --account ID` lets it in. The id is the provider's own (`sub`), because a name can be given to somebody else.
+
+```json
+{
+  "url": "https://tasks.example.com",
+  "listen": "127.0.0.1:8080",
+  "data": "/home/me/.taskroll/data",
+  "login": {
+    "issuer": "https://id.example.com",
+    "client_id": "taskroll",
+    "client_secret_file": "/home/me/.taskroll/client-secret",
+    "accounts": ["1"]
+  }
+}
+```
+
+Every setting is also a flag of `taskroll server`, which is enough for a container; the `Dockerfile` builds an image of the same command. Changes are dated in the server's time zone, so set `TZ` if it is not yours. One server holds one tracker.
+
+**Use it.** In a repository, on any machine:
+
+```sh
+taskroll init --server https://tasks.example.com
+taskroll login                      # opens the browser: sign in, approve this machine
+taskroll list --ready               # and every other command, as before
+```
+
+A machine needs only the server's address, never the provider's details. `login` gives it a token of its own, whose name is recorded with every change it makes; revoking it on the board stops only that one. A token runs the tracker's commands and nothing else. For a machine without a browser, make a token on the board, under your name, and use `taskroll login --paste`. Where nothing can be stored, set `TASKROLL_TOKEN`, and `TASKROLL_SERVER` to the server it is for. `https://tasks.example.com/PAY-001` opens that item.
+
+What belongs to a machine rather than a repository is in `~/.taskroll`: `tokens.json` for the servers it signed in to, and the server's settings where one runs. Set `TASKROLL_HOME` to keep it elsewhere.
+
+`fmt`, `index`, `upgrade`, `serve` and the merge driver are about files in a repository, so they say so and stop. Run them in the server's data directory when you need them.
+
+**Back up the data directory as a whole.** It holds the tracker, the tokens' hashes (`server/tokens.json`) and the log of every change (`server/audit.jsonl`).
+
 ## Working in parallel
 
 - **Ids never collide.** Allocation counts past every id in the records, the archive, every local and remote-tracking branch, and the uncommitted files of other worktrees.
@@ -143,7 +206,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md): building and testing (including the web 
 
 ## Releases
 
-Tags are `vX.Y.Z`; binaries are built with `go build -ldflags "-X main.version=vX.Y.Z" ./cmd/taskroll`. [CHANGELOG.md](CHANGELOG.md) records each release. A change to the record format bumps `SchemaVersion`, the schema's `$id` and `FormatMajor`; a new optional setting bumps `FormatMinor` and the release's minor version. See Compatibility below.
+Tags are `vX.Y.Z`; pushing one builds the binaries with `.github/scripts/build-release.sh` and publishes them, with their checksums, as a GitHub release. [CHANGELOG.md](CHANGELOG.md) records each release. A change to the record format bumps `SchemaVersion`, the schema's `$id` and `FormatMajor`; a new optional setting bumps `FormatMinor` and the release's minor version. See Compatibility below.
 
 ## Compatibility
 

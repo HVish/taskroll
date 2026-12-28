@@ -23,6 +23,9 @@ type Project struct {
 	// Reserved returns ids issued somewhere the records and the archive do
 	// not show, such as a ledger of retired ids, so allocation skips them.
 	Reserved func() (map[string]bool, error)
+	// Link returns an item's permanent link; nil means one built from the
+	// settings' browse_url.
+	Link func(it Item) string
 	// Now is the clock every stamp reads; nil means time.Now.
 	Now func() time.Time
 }
@@ -88,6 +91,9 @@ func EpicFileName(f *File) string { return f.Epic.ID + ".md" }
 // the epic file, or its own file for an entry. It is empty when the settings
 // set no browse_url, or the item has no page.
 func (p *Project) URL(x *Index, it Item) string {
+	if p.Link != nil {
+		return p.Link(it)
+	}
 	base := strings.TrimSuffix(p.Settings.BrowseURL, "/")
 	if base == "" {
 		return ""

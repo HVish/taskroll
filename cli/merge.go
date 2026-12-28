@@ -177,6 +177,9 @@ func trackerLocation() (root, rel string, err error) {
 	}
 	root, cfg, err := taskroll.FindConfig(wd)
 	if err == nil {
+		if cfg.Server != "" {
+			return "", "", onServer(cfg.Server)
+		}
 		return root, cfg.Dir, nil
 	}
 	if !errors.Is(err, taskroll.ErrNoConfig) {
