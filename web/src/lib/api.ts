@@ -126,6 +126,7 @@ export interface Edit {
   epic?: Change<string>;
   title?: Change<string>;
   description?: Change<string>;
+  intro?: Change<string>; // an epic's
   size?: Change<string>;
   component?: Change<string>;
   labels?: Change<string[]>;
@@ -191,6 +192,7 @@ export const api = {
   setStatus: (id: string, from: Status, status: Status, on?: string) => call<Row>(itemApi(id) + "/status", { from, status, on }),
   edit: (id: string, edit: Edit) => call<Row>(itemApi(id) + "/edit", edit),
   comment: (id: string, body: string) => call<Row>(itemApi(id) + "/comments", { body }),
+  newEpic: (e: { project: string; title: string; intro?: string }) => call<Epic>("/epics", e),
   addTask: (t: NewTask) => call<Row>("/tasks", t),
   // The rest exists on a hosted server only.
   newProject: (p: Project) => call<Project>("/projects", p),

@@ -4,10 +4,11 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { api, type Meta, type Project, type Row } from "@/lib/api";
+import { ApiError, api, type Meta, type Project, type Row } from "@/lib/api";
 import { EpicIcon } from "@/lib/epics";
 import { useProjectMeta } from "@/lib/meta";
-import { EpicCommand } from "./EpicsView";
+import { Markdown } from "./Markdown";
+import { MarkdownEditor } from "./MarkdownEditor";
 import { ProjectIcon } from "./ProjectHeader";
 
 function Problem({ error }: { error: string }) {
@@ -120,6 +121,112 @@ export function ProjectSelect({ id, projects, value, onChange }: { id: string; p
   );
 }
 
+interface EpicDialogProps {
+  open: boolean;
+  epic?: { id: string; title: string; intro?: string }; // to change; without one, a new epic
+  project?: string; // of a new epic
+  projects?: Project[]; // to choose from, where the page is of several
+  onOpenChange: (open: boolean) => void;
+  onSaved: (epic: { id: string; title: string }) => void;
+}
+
+// EpicDialog creates an epic, or changes one's title and description.
+export function EpicDialog({ open, epic, project = "", projects, onOpenChange, onSaved }: EpicDialogProps) {
+  const [key, setKey] = useState(project);
+  const [from, setFrom] = useState({ title: "", intro: "" });
+  const [title, setTitle] = useState("");
+  const [intro, setIntro] = useState("");
+  const [stale, setStale] = useState(false); // from is what somebody else saved meanwhile
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const read = (e?: { title: string; intro?: string }) => ({ title: e?.title ?? "", intro: e?.intro ?? "" });
+  useEffect(() => {
+    if (!open) return;
+    const was = read(epic);
+    setKey(project);
+    setFrom(was);
+    setTitle(was.title);
+    setIntro(was.intro.trim());
+    setStale(false);
+    setError("");
+  }, [open]);
+  const newTitle = title.trim() !== from.title;
+  const newIntro = intro.trim() !== from.intro.trim();
+  const dirty = newTitle || newIntro;
+
+  const submit = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (busy || !title.trim()) return;
+    if (epic && !dirty) return onOpenChange(false);
+    setBusy(true);
+    setError("");
+    try {
+      onSaved(
+        epic
+          ? await api.edit(epic.id, { title: newTitle ? { from: from.title, to: title.trim() } : undefined, intro: newIntro ? { from: from.intro, to: intro.trim() } : undefined })
+          : await api.newEpic({ project: key, title: title.trim(), intro: intro.trim() || undefined }),
+      );
+    } catch (err) {
+      setError((err as Error).message);
+      if (err instanceof ApiError && err.item) {
+        setFrom(read(err.item));
+        setStale(true);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        className="max-h-[92dvh] overflow-y-auto sm:max-w-2xl"
+        // A click outside does not throw away what has been typed.
+        onInteractOutside={(e) => dirty && e.preventDefault()}
+      >
+        <form onSubmit={(e) => void submit(e)} data-dirty={dirty || undefined} className="grid min-w-0 grid-cols-1 gap-5">
+          <DialogHeader>
+            <DialogTitle>{epic ? `Edit ${epic.id}` : "Create epic"}</DialogTitle>
+            <DialogDescription>{epic ? "Its title and description." : "A piece of work that tasks belong to. It gets the next number of its project."}</DialogDescription>
+          </DialogHeader>
+          {!epic && projects && (
+            <div className="grid min-w-0 gap-1.5">
+              <Label htmlFor="e-project">Project</Label>
+              <ProjectSelect id="e-project" projects={projects} value={key} onChange={setKey} />
+            </div>
+          )}
+          <div className="grid min-w-0 gap-1.5">
+            <Label htmlFor="e-title">Title</Label>
+            <Input id="e-title" required autoFocus autoComplete="off" value={title} onChange={(e) => setTitle(e.target.value)} />
+          </div>
+          <div className="grid min-w-0 grid-cols-1 gap-1.5">
+            <Label>Description</Label>
+            <MarkdownEditor label="Epic description (markdown)" rows={6} dirty={newIntro} value={intro} onChange={setIntro} onSubmit={() => void submit()} />
+          </div>
+          <Problem error={error} />
+          {stale && (
+            <div className="grid gap-2 rounded-lg border border-amber-500/50 p-3 text-sm">
+              <p className="text-xs text-amber-700 dark:text-amber-400">Yours is kept above. Saving again replaces what it now reads:</p>
+              <div className="grid max-h-60 gap-1 overflow-y-auto">
+                <p className="font-medium">{from.title}</p>
+                <Markdown text={from.intro} />
+              </div>
+            </div>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={busy || !title.trim()}>
+              {epic ? "Save" : "Create epic"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 // MoveDialog takes a task to an epic of another project.
 export function MoveDialog({ open, row, meta, onOpenChange, onMoved }: { open: boolean; row: Row; meta: Meta; onOpenChange: (open: boolean) => void; onMoved: (row: Row) => void }) {
   const others = (meta.projects ?? []).filter((p) => p.key !== row.project);
@@ -127,7 +234,9 @@ export function MoveDialog({ open, row, meta, onOpenChange, onMoved }: { open: b
   const [epic, setEpic] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const there = useProjectMeta(open ? key || undefined : undefined, null);
+  const [creating, setCreating] = useState(false);
+  const [version, setVersion] = useState(0); // counts the epics created here
+  const there = useProjectMeta(open ? key || undefined : undefined, null, version);
   const epics = there?.epics ?? [];
   useEffect(() => {
     if (!open) return;
@@ -152,49 +261,64 @@ export function MoveDialog({ open, row, meta, onOpenChange, onMoved }: { open: b
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <form onSubmit={(e) => void submit(e)} className="grid min-w-0 gap-5">
-          <DialogHeader>
-            <DialogTitle>Move {row.id} to another project</DialogTitle>
-            <DialogDescription>It gets a new id there. {row.id} keeps leading to it.</DialogDescription>
-          </DialogHeader>
-          <div className="grid min-w-0 gap-1.5">
-            <Label htmlFor="m-project">Project</Label>
-            <ProjectSelect id="m-project" projects={others} value={key} onChange={(k) => (setKey(k), setEpic(""), setError(""))} />
-          </div>
-          {there && epics.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              {there.name} has no epics yet. Create one with <EpicCommand project={key} />.
-            </p>
-          ) : (
+    <>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent>
+          <form onSubmit={(e) => void submit(e)} className="grid min-w-0 gap-5">
+            <DialogHeader>
+              <DialogTitle>Move {row.id} to another project</DialogTitle>
+              <DialogDescription>It gets a new id there. {row.id} keeps leading to it.</DialogDescription>
+            </DialogHeader>
             <div className="grid min-w-0 gap-1.5">
-              <Label htmlFor="m-epic">Epic</Label>
-              <Select value={epic} onValueChange={(v) => v && setEpic(v)} disabled={!there}>
-                <SelectTrigger id="m-epic" className="w-full">
-                  <SelectValue placeholder="Choose an epic" />
-                </SelectTrigger>
-                <SelectContent>
-                  {epics.map((e) => (
-                    <SelectItem key={e.id} value={e.id}>
-                      <EpicIcon id={e.id} /> <span className="truncate">{e.title}</span>
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <Label htmlFor="m-project">Project</Label>
+              <ProjectSelect id="m-project" projects={others} value={key} onChange={(k) => (setKey(k), setEpic(""), setError(""))} />
             </div>
-          )}
-          <Problem error={error} />
-          <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={busy || !key || !epic}>
-              Move
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+            {there && epics.length === 0 ? (
+              <div className="grid justify-items-start gap-2">
+                <p className="text-sm text-muted-foreground">{there.name} has no epics yet.</p>
+                <Button type="button" variant="outline" onClick={() => setCreating(true)}>
+                  Create epic
+                </Button>
+              </div>
+            ) : (
+              <div className="grid min-w-0 gap-1.5">
+                <Label htmlFor="m-epic">Epic</Label>
+                <Select value={epic} onValueChange={(v) => v && setEpic(v)} disabled={!there}>
+                  <SelectTrigger id="m-epic" className="w-full">
+                    <SelectValue placeholder="Choose an epic" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {epics.map((e) => (
+                      <SelectItem key={e.id} value={e.id}>
+                        <EpicIcon id={e.id} /> <span className="truncate">{e.title}</span>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+            <Problem error={error} />
+            <DialogFooter>
+              <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={busy || !key || !epic}>
+                Move
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+      <EpicDialog
+        open={creating}
+        project={key}
+        onOpenChange={setCreating}
+        onSaved={(e) => {
+          setCreating(false);
+          setEpic(e.id);
+          setVersion(version + 1);
+        }}
+      />
+    </>
   );
 }

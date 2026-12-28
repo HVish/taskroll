@@ -269,9 +269,23 @@ type NewEpic struct {
 	Slug  string   // id part after the number, e.g. "auth-provisioning"; format 1
 	Title string   // heading after "EPIC N: "
 	Intro []string // paragraphs under the legend, one line each
+	// Description is the same as one markdown text of any lines.
+	Description string
 }
 
 var taskShaped = regexp.MustCompile(`^\s*[-*]\s*\[[ xX]\]`)
+
+// epicText is markdown for the head of an epic's file, where no line may read
+// as one of its tasks.
+func epicText(md string) (string, error) {
+	md = strings.TrimSpace(strings.ReplaceAll(md, "\r\n", "\n"))
+	for line := range strings.Lines(md) {
+		if taskShaped.MatchString(line) {
+			return "", fmt.Errorf("a line of the description reads as a task; add it to the epic as one: %s", strings.TrimSpace(line))
+		}
+	}
+	return md, nil
+}
 
 // nextEpicNumber is one past the highest epic number in the records.
 // Tombstoned epics keep their records, so their numbers stay spent.
@@ -320,13 +334,20 @@ func (p *Project) CreateEpic(actor string, e NewEpic) (string, error) {
 			b.WriteString("\n" + para + "\n")
 		}
 	}
+	description, err := epicText(e.Description)
+	if err != nil {
+		return "", err
+	}
+	if description != "" {
+		b.WriteString("\n" + description + "\n")
+	}
 	// The blank line the first task line will follow.
 	b.WriteString("\n")
 	if !p.Initialised() {
 		return "", ErrNotInitialised
 	}
 	var id string
-	err := p.Store(actor).mutate(func(w *Writing) ([]*File, error) {
+	err = p.Store(actor).mutate(func(w *Writing) ([]*File, error) {
 		files := w.Files
 		if p.keyed() {
 			var err error

@@ -22,6 +22,7 @@ type editRequest struct {
 	Epic        *change[string]   `json:"epic,omitempty"`
 	Title       *change[string]   `json:"title,omitempty"`
 	Description *change[string]   `json:"description,omitempty"`
+	Intro       *change[string]   `json:"intro,omitempty"` // an epic's text
 	Size        *change[string]   `json:"size,omitempty"`
 	Component   *change[string]   `json:"component,omitempty"`
 	Labels      *change[[]string] `json:"labels,omitempty"`
@@ -71,6 +72,7 @@ func (q editRequest) edit() (e taskroll.Edit, args []string) {
 	}
 	text("title", q.Title, &e.Title)
 	text("description", q.Description, &e.Description)
+	text("intro", q.Intro, &e.Intro)
 	text("size", q.Size, &e.Size)
 	text("component", q.Component, &e.Component)
 	list("label", q.Labels, &e.Labels)
@@ -90,6 +92,7 @@ func (q editRequest) fresh(it taskroll.Item, epic string) error {
 		{"epic", q.Epic != nil && q.Epic.From != epic},
 		{"title", q.Title != nil && q.Title.From != it.Title},
 		{"description", q.Description != nil && q.Description.From != it.Description},
+		{"description", q.Intro != nil && q.Intro.From != it.Intro},
 		{"size", q.Size != nil && q.Size.From != it.Size},
 		{"component", q.Component != nil && q.Component.From != it.Component},
 		{"labels", q.Labels != nil && !slices.Equal(q.Labels.From, it.Labels)},

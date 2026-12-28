@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,11 +20,10 @@ import (
 
 // deniedServer is the server as it is run, but for the rule: the account 7
 // may not use the project HID. It returns the board's address, a signed-in
-// browser with its write token, and an access token.
-func deniedServer(t *testing.T) (at string, browser *http.Client, csrf, token string, all *db.View) {
+// browser with its write token, and an access token. data is its directory.
+func deniedServer(t *testing.T, data string) (at string, browser *http.Client, csrf, token string, all *db.View) {
 	t.Helper()
 	idp := oidctest.New(t)
-	data := t.TempDir()
 	store, err := db.Create(data)
 	if err != nil {
 		t.Fatal(err)
@@ -116,7 +116,7 @@ func call(t *testing.T, c *http.Client, method, u, body string, header map[strin
 // A project the rule denies leaks through no answer of the board or the
 // command API, and cannot be told from one that does not exist.
 func TestDeniedProjectOverHTTP(t *testing.T) {
-	at, browser, csrf, token, all := deniedServer(t)
+	at, browser, csrf, token, all := deniedServer(t, t.TempDir())
 	write := map[string]string{"X-Taskroll-Token": csrf, "Origin": at}
 	clean := func(what, body string) {
 		t.Helper()
@@ -148,6 +148,7 @@ func TestDeniedProjectOverHTTP(t *testing.T) {
 		{"GET", "/api/items/%s-2", ""}, {"POST", "/api/items/%s-2/status", `{"status":"done"}`},
 		{"POST", "/api/items/%s-2/comments", `{"body":"x"}`}, {"POST", "/api/items/%s-2/edit", `{"title":{"from":"x","to":"y"}}`},
 		{"POST", "/api/projects/%s/rename", `{"name":"x"}`},
+		{"POST", "/api/epics", `{"project":"%s","title":"x"}`}, {"POST", "/api/items/%s-1/edit", `{"intro":{"from":"","to":"x"}}`},
 		{"POST", "/api/tasks", `{"project":"%s","epic":"%[1]s-1","title":"x"}`},
 		{"POST", "/api/tasks", `{"project":"SHOP","epic":"%s-1","title":"x"}`},
 		{"POST", "/api/tasks", `{"project":"SHOP","epic":"SHOP-1","title":"x","depends":["%s-2"]}`},
@@ -222,7 +223,7 @@ func TestDeniedProjectOverHTTP(t *testing.T) {
 
 // Projects over the board's API.
 func TestProjectsOverHTTP(t *testing.T) {
-	at, browser, csrf, _, all := deniedServer(t)
+	at, browser, csrf, _, all := deniedServer(t, t.TempDir())
 	write := map[string]string{"X-Taskroll-Token": csrf, "Origin": at}
 	post := func(path, body string) (int, string) {
 		t.Helper()
@@ -303,5 +304,92 @@ func TestProjectsOverHTTP(t *testing.T) {
 	}
 	if status, body = post("/api/items/SHOP-5/edit", `{"project":{"from":"SHOP","to":"SHOP"},"epic":{"from":"OPS-1","to":"SHOP-1"}}`); status != http.StatusConflict {
 		t.Errorf("a move somebody made first: %d %s", status, body)
+	}
+}
+
+// Epics made and changed on the board.
+func TestEpicsOverHTTP(t *testing.T) {
+	data := t.TempDir()
+	at, browser, csrf, _, all := deniedServer(t, data)
+	write := map[string]string{"X-Taskroll-Token": csrf, "Origin": at}
+	post := func(path, body string) (int, string) {
+		t.Helper()
+		return call(t, browser, http.MethodPost, at+path, body, write)
+	}
+	for name, h := range map[string]map[string]string{
+		"no token": {"Origin": at}, "a wrong token": {"Origin": at, "X-Taskroll-Token": "x"}, "another origin": {"Origin": "https://evil.example", "X-Taskroll-Token": csrf},
+	} {
+		if status, _ := call(t, browser, http.MethodPost, at+"/api/epics", `{"project":"SHOP","title":"x"}`, h); status != http.StatusForbidden {
+			t.Errorf("%s: %d", name, status)
+		}
+	}
+	if status, _ := call(t, http.DefaultClient, http.MethodPost, at+"/api/epics", `{"project":"SHOP","title":"x"}`, write); status != http.StatusUnauthorized {
+		t.Errorf("a stranger: %d", status)
+	}
+	for body, want := range map[string]int{
+		`{"project":"SHOP","title":""}`: 422, `{"project":"SHOP","title":" "}`: 422, `{"project":"SHOP","title":"a\nb"}`: 422, `{"project":"SHOP"}`: 422,
+		`{"project":"NOPE","title":"x"}`: 404, `{"project":"HID","title":"x"}`: 404, `{"title":"x"}`: 404,
+		`{"project":"SHOP","title":"x","intro":"Why.\n- [ ] a task"}`: 422, `{"project":"SHOP","title":"x","slug":"x"}`: 400,
+		`{"project":"SHOP","title":"` + strings.Repeat("x", 70<<10) + `"}`: 400,
+	} {
+		if status, got := post("/api/epics", body); status != want {
+			t.Errorf("%.70s: %d %s", body, status, got)
+		}
+	}
+	status, body := post("/api/epics", `{"project":"SHOP","title":" Payments ","intro":"Why:\r\n\r\n- cards\n- refunds\n"}`)
+	var made web.Epic
+	if err := json.Unmarshal([]byte(body), &made); err != nil || status != http.StatusOK || made.ID != "SHOP-5" || made.Title != "Payments" || made.Project != "SHOP" || made.Intro != "\nWhy:\n\n- cards\n- refunds\n\n" {
+		t.Fatalf("%d %s", status, body)
+	}
+	if status, body = post("/api/tasks", `{"project":"SHOP","epic":"SHOP-5","title":"x"}`); status != http.StatusOK || !strings.Contains(body, `"id":"SHOP-6"`) {
+		t.Errorf("a task in it: %d %s", status, body)
+	}
+
+	change := func(from, to string) string {
+		b, _ := json.Marshal(map[string]any{"intro": map[string]string{"from": from, "to": to}})
+		return string(b)
+	}
+	if status, body = post("/api/items/SHOP-5/edit", `{"title":{"from":"Payments","to":"Paying"}}`); status != http.StatusOK || !strings.Contains(body, `"title":"Paying"`) {
+		t.Errorf("a title: %d %s", status, body)
+	}
+	if status, body = post("/api/items/SHOP-5/edit", change(made.Intro, "Shorter.")); status != http.StatusOK || !strings.Contains(body, `"intro":"\nShorter.\n\n"`) {
+		t.Errorf("a description: %d %s", status, body)
+	}
+	if status, body = post("/api/items/SHOP-5/edit", change(made.Intro, "Mine.")); status != http.StatusConflict || !strings.Contains(body, "Shorter.") {
+		t.Errorf("over a newer one: %d %s", status, body)
+	}
+	if status, _ = post("/api/items/SHOP-5/edit", change("\nShorter.\n\n", "- [x] done")); status != 422 {
+		t.Errorf("a task line: %d", status)
+	}
+	if status, _ = post("/api/items/SHOP-6/edit", change("", "x")); status != 422 {
+		t.Errorf("of a task: %d", status)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(data, "server", "audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logged := false
+	for line := range strings.Lines(string(raw)) {
+		var e struct {
+			Account, Actor, Via, Project, Error string
+			Args                                []string
+		}
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatal(err)
+		}
+		if len(e.Args) > 3 && e.Args[0] == "epic" && e.Args[2] == "SHOP-5" {
+			logged = e.Account == "7" && e.Actor == "robin" && e.Via == "board" && e.Project == "SHOP" && e.Error == "" && e.Args[3] == "--title= Payments "
+		}
+	}
+	if !logged {
+		t.Errorf("the log:\n%s", raw)
+	}
+	x, _, err := all.Index("HID")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(x.Epics()); n != 1 {
+		t.Errorf("the hidden project has %d epics", n)
 	}
 }

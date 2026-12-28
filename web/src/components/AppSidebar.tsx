@@ -17,9 +17,10 @@ interface Props {
   go: Go;
   width: Width;
   onNewProject: () => void;
+  onNewEpic: () => void;
 }
 
-export function AppSidebar({ meta, hosted, projects, current, route, go, width, onNewProject }: Props) {
+export function AppSidebar({ meta, hosted, projects, current, route, go, width, onNewProject, onNewEpic }: Props) {
   const { setOpenMobile } = useSidebar();
   const link = (next: Route) => ({
     href: hrefOf(next),
@@ -30,7 +31,7 @@ export function AppSidebar({ meta, hosted, projects, current, route, go, width, 
       go(next);
     },
   });
-  const epics = (meta?.epics ?? []).filter((e) => e.open > 0);
+  const epics = (meta?.epics ?? []).filter((e) => e.open > 0 || (hosted && e.done === 0)); // a new one has no tasks yet
   const view = route.view === "item" ? "board" : route.view; // switching keeps the view
   const project = (key: string, name: string, icon: ReactNode) => (
     <SidebarMenuItem key={key}>
@@ -74,9 +75,21 @@ export function AppSidebar({ meta, hosted, projects, current, route, go, width, 
             </nav>
           </SidebarGroupContent>
         </SidebarGroup>
-        {epics.length > 0 && (
+        {(epics.length > 0 || (hosted && meta && projects.length > 0)) && (
           <SidebarGroup>
             <SidebarGroupLabel>Open epics</SidebarGroupLabel>
+            {hosted && (
+              <SidebarGroupAction
+                aria-label="Create epic"
+                title="Create epic"
+                onClick={() => {
+                  setOpenMobile(false);
+                  onNewEpic();
+                }}
+              >
+                <Plus />
+              </SidebarGroupAction>
+            )}
             <SidebarGroupContent>
               <nav aria-label="Open epics">
                 <SidebarMenu>

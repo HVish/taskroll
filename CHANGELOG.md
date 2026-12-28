@@ -6,6 +6,7 @@ Formats 1.2 and 2, record schemas 1 and 2. A tracker kept in its repository is u
 
 - `taskroll server` hosts a tracker for several people and machines: the board with OpenID Connect sign-in for the accounts listed, access tokens for the commands, a link per item (`/SHOP-12`) and a log of every change. See "Hosting trackers" in the README.
 - A server holds many projects, each with a key and a name, created and renamed on the board or with `taskroll project`. `"project"` in `.taskroll.json`, written by `init --project`, is the one a repository adds to; `--project` names another for one command. The board lists them, and shows one or all together.
+- On a server the board creates epics too, and changes their title and description, so a new project needs no command. A board of a repository leaves epics to `taskroll epic new`.
 - In a project every id is `KEY-N`, epics included, and is never given out twice. `edit --project KEY --epic ID` moves a task to another project; its old ids lead to it for good. Dependencies work across projects.
 - `component` on a task says which part of a project it is about. A repository can set it for what is added there.
 - A server keeps its tasks in a SQLite database, `taskroll.db`: a change is saved whole or not at all, and is on the disk before it is reported. `server import KEY DIR` copies a tracker's files in as a project, gives every record an id of the project, and checks the copy; `--map` writes the old and new ids. `server export KEY DIR` writes a project as files that a repository can go on with. A tracker in a repository stays files.
@@ -21,7 +22,7 @@ Formats 1.2 and 2, record schemas 1 and 2. A tracker kept in its repository is u
 - Releases carry binaries for macOS and Linux with their checksums.
 - `Dockerfile` builds the server as an image.
 - Built with Go 1.26.12, which fixes GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http`.
-- Go API: `Records`, `Change`, `NewProject`, `Project.Records` and `Project.SettingEntries` for records kept elsewhere than in files, `SortFiles`, `NewTask.Description`, `Project.Edit` with `Edit` and `ListEdit`, `Store.If`, `Index.Ref`, `Config.Server`, `Config.Project`, `Config.Component`, `ServerURL`, `InitServer` and `Project.Link`; `CheckKey`, `KeyedRef`, `KeyedSettings`, `Settings.Key`, `Item.Component`, `Links`, `LinkedIndex` and `Project.Transfer` for trackers with a project's key. A host that reads `Config.Dir` itself must expect it to be empty when `Server` is set.
+- Go API: `Records`, `Change`, `NewProject`, `Project.Records` and `Project.SettingEntries` for records kept elsewhere than in files, `SortFiles`, `NewTask.Description`, `NewEpic.Description`, `Edit.Intro`, `Project.Edit` with `Edit` and `ListEdit`, `Store.If`, `Index.Ref`, `Config.Server`, `Config.Project`, `Config.Component`, `ServerURL`, `InitServer` and `Project.Link`; `CheckKey`, `KeyedRef`, `KeyedSettings`, `Settings.Key`, `Item.Component`, `Links`, `LinkedIndex` and `Project.Transfer` for trackers with a project's key. A host that reads `Config.Dir` itself must expect it to be empty when `Server` is set.
 
 ## v0.4.0 (2026-12-05)
 

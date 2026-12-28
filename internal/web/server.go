@@ -236,6 +236,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/items", s.items)
 	mux.HandleFunc("GET /api/items/{id}", s.item)
 	mux.HandleFunc("GET /api/epics", s.epics)
+	mux.HandleFunc("POST /api/epics", s.newEpic)
 	mux.HandleFunc("POST /api/items/{id}/status", s.setStatus)
 	mux.HandleFunc("POST /api/items/{id}/edit", s.edit)
 	mux.HandleFunc("POST /api/items/{id}/comments", s.comment)
@@ -587,10 +588,55 @@ type Epic struct {
 }
 
 func (s *Server) epics(w http.ResponseWriter, r *http.Request) {
-	x, _, err := s.of(r).Index(r.URL.Query().Get("project"))
+	out, err := epicsOf(s.of(r), r.URL.Query().Get("project"))
 	if err != nil {
 		failed(w, err)
 		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+var errEpicByCommand = errors.New("in a repository an epic is created with taskroll epic new")
+
+func (s *Server) newEpic(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Project string `json:"project"`
+		Title   string `json:"title"`
+		Intro   string `json:"intro,omitempty"` // markdown
+	}
+	if err := decode(r, &req); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	if !s.hosted() {
+		unprocessable(w, errEpicByCommand)
+		return
+	}
+	all := s.of(r)
+	p, err := all.Project(req.Project)
+	id := ""
+	if err == nil {
+		id, err = p.CreateEpic(who(r).actor, taskroll.NewEpic{Title: req.Title, Description: req.Intro})
+	}
+	s.note(r, req.Project, err, "epic", "new", id, "--title="+req.Title, "--intro="+req.Intro)
+	if err != nil {
+		unprocessable(w, err)
+		return
+	}
+	epics, err := epicsOf(all, req.Project)
+	i := slices.IndexFunc(epics, func(e Epic) bool { return e.ID == id })
+	if err != nil || i < 0 {
+		failed(w, cmp.Or(err, fmt.Errorf("%s was created and cannot be read", id)))
+		return
+	}
+	writeJSON(w, http.StatusOK, epics[i])
+}
+
+// epicsOf is the live epics of one project, or of all with no key.
+func epicsOf(all Projects, project string) ([]Epic, error) {
+	x, _, err := all.Index(project)
+	if err != nil {
+		return nil, err
 	}
 	intro, active := map[string]string{}, map[string]int{}
 	for _, f := range x.Files {
@@ -607,7 +653,7 @@ func (s *Server) epics(w http.ResponseWriter, r *http.Request) {
 			out = append(out, Epic{EpicInfo{e, keyOf(e.ID)}, active[e.ID], intro[e.ID]})
 		}
 	}
-	writeJSON(w, http.StatusOK, out)
+	return out, nil
 }
 
 // Row is an item with the joins a reader of one record cannot compute.

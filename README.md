@@ -210,6 +210,8 @@ taskroll edit SHOP-2 --project API --epic API-1  # move it
 - **A component** says which part of a project a task is about, for a project of several repositories. `"component": "api"` in a repository's `.taskroll.json` (`init --component api`) is given to what is added there; `--component` on `add`, `edit` and `list` sets or picks another. There is no list to keep: the ones in use are offered.
 - **Every account that may sign in sees and changes every project**, and may create one.
 
+All of it can be done in the browser, from the first project on: the + beside "Open epics" and the Epics view create an epic, and so does Create in a project that has none yet. The pencil in the Epics view changes an epic's title and description.
+
 The board of one project is at `/projects/SHOP`, and that of all together at `/projects/all`.
 
 ### Moving a tracker in or out

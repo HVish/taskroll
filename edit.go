@@ -15,6 +15,7 @@ type Edit struct {
 	Size        *string // empty clears it
 	SizeNote    *string
 	Description *string
+	Intro       *string // an epic's text, its legend included
 	Blocker     *bool
 	Component   *string           // empty clears it; format 2
 	Fields      map[string]string // an empty value removes the field
@@ -132,6 +133,19 @@ func (p *Project) apply(w *Writing, e Edit, it *Item) error {
 		it.Title = strings.TrimSpace(*e.Title)
 		if it.Title != "" && (it.Type == TypeTask || it.Type == TypeBug) {
 			it.Title = p.TaskTitle(it.Title)
+		}
+	}
+	if e.Intro != nil {
+		if it.Type != TypeEpic {
+			return fmt.Errorf("%s is no epic; it has a description", it.ID)
+		}
+		text, err := epicText(*e.Intro)
+		if err != nil {
+			return err
+		}
+		it.Intro = "\n"
+		if text != "" {
+			it.Intro = "\n" + text + "\n\n"
 		}
 	}
 	texts := slices.Concat(e.Depends.Add, e.Closes.Add, e.Notes.Add)

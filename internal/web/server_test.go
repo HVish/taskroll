@@ -91,6 +91,7 @@ func TestGuards(t *testing.T) {
 		"edit of nothing":                   {write("/api/items/D-001/edit", `{}`), http.StatusBadRequest},
 		"edit of a field there is not":      {write("/api/items/D-001/edit", `{"created_by":{"from":"","to":"x"}}`), http.StatusBadRequest},
 		"edit of an item there is not":      {write("/api/items/D-999/edit", `{"size":{"from":"","to":"M"}}`), http.StatusUnprocessableEntity},
+		"an epic, in a repository":          {write("/api/epics", `{"project":"","title":"x"}`), http.StatusUnprocessableEntity},
 		"edit too large":                    {write("/api/items/D-001/edit", `{"title":{"from":"","to":"`+strings.Repeat("x", maxBody)+`"}}`), http.StatusBadRequest},
 		"epics without a session":           {req{method: "GET", path: "/api/epics"}, http.StatusForbidden},
 		"the list with the session":         {req{method: "GET", path: "/list?epic=epic-1-demo", cookie: true}, http.StatusOK},

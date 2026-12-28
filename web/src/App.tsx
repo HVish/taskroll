@@ -9,12 +9,12 @@ import { STATUS_NAMES, recentlyDone } from "@/lib/status";
 import { cn } from "@/lib/utils";
 import { AppSidebar } from "@/components/AppSidebar";
 import { Board } from "@/components/Board";
-import { EpicsView } from "@/components/EpicsView";
+import { EpicsView, NoEpics } from "@/components/EpicsView";
 import { FilterBar } from "@/components/FilterBar";
 import { FRAMES, ItemDialog, ItemPage, ItemPanel, type Frame } from "@/components/ItemFrames";
 import { ItemTable } from "@/components/ItemTable";
 import { NewTaskDialog } from "@/components/NewTaskDialog";
-import { NewProjectDialog } from "@/components/ProjectDialogs";
+import { EpicDialog, NewProjectDialog } from "@/components/ProjectDialogs";
 import { ProjectHeader } from "@/components/ProjectHeader";
 import { SearchDialog } from "@/components/SearchDialog";
 import { TopBar } from "@/components/TopBar";
@@ -40,6 +40,7 @@ export function App() {
   const [version, setVersion] = useState(0);
   const [creating, setCreating] = useState(false);
   const [newProject, setNewProject] = useState(false);
+  const [newEpic, setNewEpic] = useState(false);
   const [noProject, setNoProject] = useState(""); // why the one in the address is not shown
   const [toast, setToast] = useState<{ msg: string; error: boolean } | null>(null);
   const [route, navigate] = useRoute();
@@ -82,7 +83,7 @@ export function App() {
     [navigate, say, itemId, view],
   );
   useEffect(() => {
-    const onLeave = (e: BeforeUnloadEvent) => unsaved() && e.preventDefault();
+    const onLeave = (e: BeforeUnloadEvent) => document.querySelector("[data-dirty]") !== null && e.preventDefault();
     window.addEventListener("beforeunload", onLeave);
     return () => window.removeEventListener("beforeunload", onLeave);
   }, []);
@@ -222,6 +223,12 @@ export function App() {
     onFrame: changeFrame,
   };
   const beside = wide && frame === "panel";
+  const noEpics = hosted && current !== null && (current.epics ?? []).length === 0;
+  const createIn = !hosted ? "" : projects.some((p) => p.key === project) ? project : (projects[0]?.key ?? "");
+  const onEpicCreated = (e: { id: string }) => {
+    say(`Created ${e.id}`);
+    reload();
+  };
   const nothing = hosted && (noProject !== "" || projects.length === 0);
 
   return (
@@ -234,7 +241,7 @@ export function App() {
       >
         <TopBar meta={meta} canCreate={meta !== null && (!hosted || projects.length > 0)} onSearch={() => setSearching(true)} onCreate={() => setCreating(true)} onError={onError} />
         <div className="flex min-h-0 flex-1">
-          <AppSidebar meta={current} hosted={hosted} projects={projects} current={project} route={route} go={go} width={sidebarWidth} onNewProject={() => setNewProject(true)} />
+          <AppSidebar meta={current} hosted={hosted} projects={projects} current={project} route={route} go={go} width={sidebarWidth} onNewProject={() => setNewProject(true)} onNewEpic={() => setNewEpic(true)} />
           <SidebarInset className="min-h-0 min-w-0">
             {view !== "item" && !nothing && (
               <ProjectHeader
@@ -269,7 +276,7 @@ export function App() {
             ) : (
               <div className="flex min-h-0 flex-1 flex-col gap-4 px-4 pt-4 pb-4 sm:px-6">
                 {view === "epics" ? (
-                  <EpicsView key={project} project={project} projects={several} hosted={hosted} version={version} go={go} onOpen={openItem} onError={onError} />
+                  <EpicsView key={project} project={project} projects={several} hosted={hosted} version={version} go={go} onNewEpic={() => setNewEpic(true)} onChanged={itemProps.onChanged} onOpen={openItem} onError={onError} />
                 ) : (
                   <>
                     {current && <FilterBar meta={current} filters={filters} count={boardRows?.length} onChange={(f, replace) => go({ filters: f }, replace)} />}
@@ -278,6 +285,10 @@ export function App() {
                         {[0, 1, 2].map((i) => (
                           <Skeleton key={i} className="h-64 rounded-xl" />
                         ))}
+                      </div>
+                    ) : rows.length === 0 && noEpics ? (
+                      <div className="m-auto grid justify-items-center gap-3 text-center">
+                        <NoEpics onCreate={() => setNewEpic(true)} />
                       </div>
                     ) : view === "board" ? (
                       <Board
@@ -316,11 +327,25 @@ export function App() {
           />
         )}
 
+        {hosted && (
+          <EpicDialog
+            open={newEpic}
+            project={createIn}
+            projects={createIn === project ? undefined : projects}
+            onOpenChange={setNewEpic}
+            onSaved={(e) => {
+              setNewEpic(false);
+              onEpicCreated(e);
+            }}
+          />
+        )}
+
         {meta && (
           <NewTaskDialog
             open={creating}
             meta={meta}
-            defaultProject={!hosted ? "" : projects.some((p) => p.key === project) ? project : (projects[0]?.key ?? "")}
+            version={version}
+            defaultProject={createIn}
             defaultEpic={filters.epic}
             onOpenChange={setCreating}
             onCreated={(row) => {
@@ -329,6 +354,7 @@ export function App() {
               reload();
               openItem(row.id);
             }}
+            onEpicCreated={onEpicCreated}
           />
         )}
 
