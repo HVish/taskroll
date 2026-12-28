@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Copy, KeyRound, LogOut, Monitor, Moon, Sun, Trash2, type LucideIcon } from "lucide-react";
+import { Check, Copy, KeyRound, LogOut, Monitor, Moon, Sun, Trash2, type LucideIcon } from "lucide-react";
+import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
@@ -16,7 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { api, type AccessToken } from "@/lib/api";
 import { SIGNED_OUT_PATH } from "@/lib/route";
-import { THEMES, setTheme, storedTheme, type Theme } from "@/lib/theme";
+import { COLORS, THEMES, setColor, setTheme, storedColor, storedTheme, type Color, type Theme } from "@/lib/theme";
 import { Avatar } from "./Avatar";
 
 const day = (s?: string) => (s ? new Date(s).toLocaleDateString(undefined, { dateStyle: "medium" }) : "never");
@@ -32,6 +33,7 @@ const THEME_NAMES: Record<Theme, [string, LucideIcon]> = {
 export function AccountMenu({ actor, hosted, onError }: { actor: string; hosted: boolean; onError: (msg: string) => void }) {
   const [open, setOpen] = useState(false);
   const [theme, choose] = useState(storedTheme);
+  const [color, chooseColor] = useState(storedColor);
 
   const signOut = async () => {
     try {
@@ -70,6 +72,29 @@ export function AccountMenu({ actor, hosted, onError }: { actor: string; hosted:
               );
             })}
           </DropdownMenuRadioGroup>
+          <DropdownMenuLabel className="text-xs text-muted-foreground">Colour</DropdownMenuLabel>
+          <DropdownMenuPrimitive.RadioGroup
+            value={color}
+            onValueChange={(v) => {
+              chooseColor(v as Color);
+              setColor(v as Color);
+            }}
+            className="flex gap-1 px-2 pt-0.5 pb-2"
+          >
+            {COLORS.map((c) => (
+              <DropdownMenuPrimitive.RadioItem
+                key={c}
+                value={c}
+                data-color={c}
+                aria-label={c}
+                title={c}
+                onSelect={(e) => e.preventDefault()}
+                className="grid size-7 cursor-pointer place-items-center rounded-full outline-none focus:ring-2 focus:ring-foreground/40"
+              >
+                <span className="swatch grid size-5.5 place-items-center rounded-full">{c === color && <Check className="size-3.5" />}</span>
+              </DropdownMenuPrimitive.RadioItem>
+            ))}
+          </DropdownMenuPrimitive.RadioGroup>
           {hosted && (
             <>
               <DropdownMenuSeparator />

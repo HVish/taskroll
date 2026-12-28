@@ -16,4 +16,19 @@ export function setTheme(theme: Theme) {
   applyTheme(theme);
 }
 
+// The colours a viewer can pick; index.css has what each one is.
+export const COLORS = ["blue", "violet", "rose", "orange", "green", "teal", "grey"] as const;
+export type Color = (typeof COLORS)[number];
+
+export const storedColor = (): Color => COLORS.find((c) => c === readPref("color")) ?? "blue";
+
+export function applyColor(color: Color = storedColor()) {
+  document.documentElement.dataset.color = color;
+}
+
+export function setColor(color: Color) {
+  writePref("color", color);
+  applyColor(color);
+}
+
 system.addEventListener("change", () => applyTheme());

@@ -129,7 +129,7 @@ taskroll serve             # prints http://127.0.0.1:PORT/?token=...; open that 
 - **Finding things.** `⌘K` or `Ctrl-K` searches ids and titles. The filters are in the page's address, so a filtered view can be linked, and survives a reload and Back.
 - **Markdown** in descriptions, comments and epic intros is rendered, GitHub-flavoured, with a preview while you write. HTML in it is shown as text, links go only to the web, a mail address or the same page, and an image is a link rather than loaded, so a task cannot tell its author who reads it.
 
-An item's copy-link button gives you the item's permanent link (see [Linking to items](#linking-to-items)). Opening the local server without its session shows a page that says how to start one. The UI writes through the same rules and lock as the commands, so the generated files stay current, and it follows your system's light or dark setting unless you choose one in the account menu.
+An item's copy-link button gives you the item's permanent link (see [Linking to items](#linking-to-items)). Opening the local server without its session shows a page that says how to start one. The UI writes through the same rules and lock as the commands, so the generated files stay current, and it follows your system's light or dark setting unless you choose one in the account menu, where you can also pick a colour.
 
 It is for one person on their own machine: it listens on 127.0.0.1 only, needs the per-session token in the printed URL, refuses other hosts and origins, and runs under a strict Content-Security-Policy with no inline script (the one inline style its components need is admitted by a per-page nonce).
 
