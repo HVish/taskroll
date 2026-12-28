@@ -1,11 +1,13 @@
 package web
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -227,6 +229,34 @@ func openAudit(dir string) (*auditLog, error) {
 		return nil, err
 	}
 	return &auditLog{f: f}, nil
+}
+
+// SignedInAs is the name that each account last signed in with, by the log of
+// changes in a state directory. It is for a database that does not know them
+// yet. A line that a crash cut off is left out, and the ones after it are read.
+func SignedInAs(state string) (map[string]string, error) {
+	f, err := os.Open(filepath.Join(state, "audit.jsonl"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	names := map[string]string{}
+	for in := bufio.NewReader(f); ; {
+		line, err := in.ReadBytes('\n')
+		var e auditEntry
+		if json.Unmarshal(line, &e) == nil && e.Error == "" && slices.Equal(e.Args, []string{"sign-in"}) {
+			names[e.Account] = nameOf(e.Account, e.Actor)
+		}
+		if errors.Is(err, io.EOF) {
+			return names, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 }
 
 // add writes an entry. The change it describes is already made, so a failure

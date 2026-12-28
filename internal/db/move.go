@@ -22,8 +22,9 @@ var archiveName = regexp.MustCompile(`^[0-9]{4}-Q[1-4]\.jsonl$`)
 
 // Imported is what Import did.
 type Imported struct {
-	Items int
-	IDs   [][2]string // the old and the new id of each item, when they changed
+	Items  int
+	IDs    [][2]string // the old and the new id of each item, when they changed
+	People []ImportedPerson
 }
 
 // Import copies the tracker directory at dir into a new project. One of
@@ -31,11 +32,14 @@ type Imported struct {
 // anew, and every mention of an old id follows. An empty name keeps the one
 // the tracker has.
 //
+// A task goes to the account of its assignee's name if the rule lets that use
+// the project.
+//
 // It is one transaction. Before it is committed the project is read back and
 // must give the same records, with the ids mapped back where they changed;
 // then ready, if given, sees the result and can still refuse it. dir is only
 // read.
-func (d *DB) Import(key, dir, name string, ready func(Imported) error) (res Imported, err error) {
+func (d *DB) Import(key, dir, name string, may Access, ready func(Imported) error) (res Imported, err error) {
 	key = taskroll.ProjectKey(key)
 	if err := taskroll.CheckKey(key); err != nil {
 		return res, err
@@ -102,6 +106,9 @@ func (d *DB) Import(key, dir, name string, ready func(Imported) error) (res Impo
 	err = d.write(func(tx *sql.Tx) error {
 		in, err := addProject(tx, key, settings)
 		if err != nil {
+			return err
+		}
+		if res.People, err = link(tx, src.files, func(account string) bool { return may(account, key) }); err != nil {
 			return err
 		}
 		if err := d.fill(tx, in, src); err != nil {

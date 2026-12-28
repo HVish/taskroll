@@ -10,6 +10,7 @@ import { useProjectMeta } from "@/lib/meta";
 import { useWidth } from "@/lib/prefs";
 import { boardOf, epicBoard, itemLink, itemPageLink, itemPath, routeLink, type Go } from "@/lib/route";
 import { STATUS_NAMES } from "@/lib/status";
+import { AssigneeField, PersonName } from "./Assignee";
 import { ChildItems } from "./ChildItems";
 import { Crumb } from "./Crumb";
 import { ComponentField, DependsField, DescriptionField, EpicField, ItemIds, LabelsField, Reference, SizeField, TitleField } from "./fields";
@@ -240,6 +241,9 @@ function Loaded({ row, setRow, meta, heading, placed, controls, onOpen, onChange
                   </Field>
                 )}
                 <Field label="Type">{row.type}</Field>
+                {meta && task && (meta.hosted || row.assignee) && (
+                  <Field label="Assignee">{meta.hosted ? <AssigneeField row={row} meta={meta} onRow={onRow} /> : <PersonName person={row.assignee} />}</Field>
+                )}
                 {meta && !epic && (
                   <Field label="Size">
                     <SizeField row={row} meta={meta} onRow={onRow} />
@@ -452,7 +456,7 @@ function Comments({ row, actor, setRow, onChanged, onError }: PartProps & { acto
           <li key={list.length - i} className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3">
             <Avatar name={c.author ?? "?"} />
             <div>
-              <p className="mb-1 pt-1 text-sm">
+              <p className="mb-1 pt-2 text-sm">
                 <span className="font-medium">{c.author ?? "unknown"}</span> <span className="ml-1 text-xs text-muted-foreground">{c.date}</span>
               </p>
               <Markdown text={c.body} />

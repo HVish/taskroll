@@ -33,7 +33,7 @@ func created(t *testing.T) *DB {
 func imported(t *testing.T) (*DB, *taskroll.Project, map[string]string) {
 	t.Helper()
 	d := created(t)
-	res, err := d.Import("SHOP", demo, "", nil)
+	res, err := d.Import("SHOP", demo, "", anyone, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,6 +119,7 @@ func sameTrees(t *testing.T, want, have map[string]string) {
 
 // A tracker of format 1 is numbered as documented, and every mention follows.
 func TestImportNumbers(t *testing.T) {
+	t.Parallel()
 	src := archivedDemo(t)
 	p, err := taskroll.OpenProject(src)
 	if err != nil {
@@ -130,7 +131,7 @@ func TestImportNumbers(t *testing.T) {
 	}
 	before := tree(t, src)
 	d := created(t)
-	res, err := d.Import("SHOP", src, "Web shop", nil)
+	res, err := d.Import("SHOP", src, "Web shop", anyone, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +192,7 @@ func TestImportNumbers(t *testing.T) {
 			}
 		}
 	}
-	if _, err := d.Import("SHOP", src, "", nil); err == nil {
+	if _, err := d.Import("SHOP", src, "", anyone, nil); err == nil {
 		t.Error("imported over a project")
 	}
 	// An archived id stays spent.
@@ -207,16 +208,17 @@ func TestImportNumbers(t *testing.T) {
 // Every byte of an export goes in and comes out again: the records, the
 // settings, the archive and the generated files.
 func TestImportThenExportIsTheSame(t *testing.T) {
+	t.Parallel()
 	d := created(t)
-	if _, err := d.Import("SHOP", archivedDemo(t), "", nil); err != nil {
+	if _, err := d.Import("SHOP", archivedDemo(t), "", anyone, nil); err != nil {
 		t.Fatal(err)
 	}
 	out := export(t, d, "SHOP")
 	other := created(t)
-	if _, err := other.Import("API", out, "", nil); err == nil || !strings.Contains(err.Error(), "import it as SHOP") {
+	if _, err := other.Import("API", out, "", anyone, nil); err == nil || !strings.Contains(err.Error(), "import it as SHOP") {
 		t.Errorf("imported under another key: %v", err)
 	}
-	res, err := other.Import("SHOP", out, "", nil)
+	res, err := other.Import("SHOP", out, "", anyone, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,6 +255,7 @@ func mustProject(t *testing.T, d *DB, key string) *taskroll.Project {
 // An import that would give a word already in the text a new meaning, or that
 // its caller refuses, leaves nothing.
 func TestImportRefuses(t *testing.T) {
+	t.Parallel()
 	src := archivedDemo(t)
 	p, err := taskroll.OpenProject(src)
 	if err != nil {
@@ -262,21 +265,22 @@ func TestImportRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := created(t)
-	if _, err := d.Import("SHOP", src, "", nil); err == nil || !strings.Contains(err.Error(), "CAT-004 mentions SHOP-3") {
+	if _, err := d.Import("SHOP", src, "", anyone, nil); err == nil || !strings.Contains(err.Error(), "CAT-004 mentions SHOP-3") {
 		t.Errorf("a word that is a new id: %v", err)
 	}
-	if _, err := d.Import("SAV", src, "", func(Imported) error { return errors.New("no") }); err == nil {
+	if _, err := d.Import("SAV", src, "", anyone, func(Imported) error { return errors.New("no") }); err == nil {
 		t.Error("kept what was refused")
 	}
 	if all, err := d.For("7", anyone).Projects(); err != nil || len(all) != 0 {
 		t.Errorf("a failed import left %d projects %v", len(all), err)
 	}
-	if _, err := d.Import("SAV", src, "", nil); err != nil {
+	if _, err := d.Import("SAV", src, "", anyone, nil); err != nil {
 		t.Errorf("another key: %v", err)
 	}
 }
 
 func TestImportLeavesNothingBehind(t *testing.T) {
+	t.Parallel()
 	src := filepath.Join(t.TempDir(), "tasks")
 	if err := os.CopyFS(src, os.DirFS(demo)); err != nil {
 		t.Fatal(err)
@@ -292,7 +296,7 @@ func TestImportLeavesNothingBehind(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = d.Close() }()
-	if _, err := d.Import("SHOP", src, "", nil); err == nil || !strings.Contains(err.Error(), "left behind") {
+	if _, err := d.Import("SHOP", src, "", anyone, nil); err == nil || !strings.Contains(err.Error(), "left behind") {
 		t.Errorf("an unknown archive file: %v", err)
 	}
 	if keys, err := d.For("7", anyone).Projects(); err != nil || len(keys) != 0 {
@@ -309,6 +313,7 @@ func rowID(t *testing.T, d *DB, key string) (id int64, file string) {
 }
 
 func TestItemKeepsItsRow(t *testing.T) {
+	t.Parallel()
 	d, p, ids := imported(t)
 	before, from := rowID(t, d, ids["CAT-003"])
 	if _, err := p.Edit("ana", ids["CAT-003"], taskroll.Edit{Epic: ids["epic-2-platform"]}); err != nil {
@@ -322,6 +327,7 @@ func TestItemKeepsItsRow(t *testing.T) {
 
 // A write that fails, wherever it fails, changes nothing.
 func TestFailedWriteChangesNothing(t *testing.T) {
+	t.Parallel()
 	d, p, _ := imported(t)
 	dump := func() string {
 		out := filepath.Join(t.TempDir(), "out")
@@ -360,6 +366,7 @@ func TestFailedWriteChangesNothing(t *testing.T) {
 
 // Two connections, as two processes would be, lose nothing and share no id.
 func TestWritesAtOnce(t *testing.T) {
+	t.Parallel()
 	d, p, ids := imported(t)
 	var file string
 	if err := d.sql.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&file); err != nil {
@@ -401,6 +408,7 @@ func TestWritesAtOnce(t *testing.T) {
 }
 
 func TestOpenRefuses(t *testing.T) {
+	t.Parallel()
 	if _, err := Open(t.TempDir()); !errors.Is(err, ErrNone) {
 		t.Errorf("no database: %v", err)
 	}
@@ -440,6 +448,7 @@ func TestOpenRefuses(t *testing.T) {
 }
 
 func TestDatabaseIsPrivateAndDurable(t *testing.T) {
+	t.Parallel()
 	d, _, _ := imported(t)
 	var file, journal string
 	var sync, keys int
@@ -460,6 +469,7 @@ func TestDatabaseIsPrivateAndDurable(t *testing.T) {
 
 // A path is a path, whatever a URL would make of it.
 func TestOddDirectory(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "a b?mode=memory#%41")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)

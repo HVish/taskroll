@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { CircleCheck, ListFilter, Lock, Search, X, Zap } from "lucide-react";
+import { CircleCheck, ListFilter, Lock, Search, UserRound, X, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -7,6 +7,7 @@ import type { Filters, Meta } from "@/lib/api";
 import { NO_FILTERS } from "@/lib/route";
 import { STATUS_NAMES } from "@/lib/status";
 import { cn } from "@/lib/utils";
+import { personText } from "./Assignee";
 
 const ALL = "__all";
 
@@ -86,6 +87,8 @@ export function FilterBar({ meta, filters, count, onChange }: Props) {
   const [open, setOpen] = useState(false); // on a phone, where the choices fold away
   const set = <K extends keyof Filters>(k: K, v: Filters[K]) => onChange({ ...filters, [k]: v });
   const list = (xs: string[] | null) => (xs ?? []).map((x) => ({ value: x, text: x }));
+  // Whoever asks can be named as "me" or by their own handle.
+  const mine = filters.assignee === "me" || (!!meta.me && filters.assignee === meta.me);
   const chosen = Object.entries(filters).filter(([k, v]) => k !== "text" && v).length;
   return (
     <div className="flex w-full flex-wrap items-center gap-2 ">
@@ -95,7 +98,7 @@ export function FilterBar({ meta, filters, count, onChange }: Props) {
           <ListFilter data-icon="inline-start" /> Filters{chosen > 0 && ` (${chosen})`}
         </Button>
       </div>
-      <div className={cn("flex-wrap items-center gap-2 md:flex", open ? "flex" : "hidden")}>
+      <div className={cn("flex-wrap items-center gap-2 md:contents", open ? "flex" : "hidden")}>
         <FilterSelect label="Status" value={filters.status} options={meta.statuses.map((s) => ({ value: s, text: STATUS_NAMES[s] }))} onChange={(v) => set("status", v as Filters["status"])} />
         <FilterSelect label="Epic" value={filters.epic} options={(meta.epics ?? []).map((e) => ({ value: e.id, text: meta.hosted && !meta.project ? `${e.title} (${e.project})` : e.title }))} onChange={(v) => set("epic", v)} />
         <FilterSelect label="Type" value={filters.type} options={list(meta.types)} onChange={(v) => set("type", v)} />
@@ -104,6 +107,19 @@ export function FilterBar({ meta, filters, count, onChange }: Props) {
           <FilterSelect label="Component" value={filters.component} options={list(meta.components ?? [])} onChange={(v) => set("component", v)} />
         )}
         <FilterSelect label="Size" value={filters.size} options={list(meta.sizes)} onChange={(v) => set("size", v)} />
+        {meta.hosted && (
+          <>
+            <FilterSelect
+              label="Assignee"
+              value={mine ? (meta.me ?? "me") : filters.assignee}
+              options={[{ value: "none", text: "Unassigned" }, ...(meta.people ?? []).map((p) => ({ value: p.id!, text: personText(p) }))]}
+              onChange={(v) => set("assignee", v)}
+            />
+            <Toggle on={mine} onChange={(v) => set("assignee", v ? "me" : "")}>
+              <UserRound data-icon="inline-start" /> Only mine
+            </Toggle>
+          </>
+        )}
         <Toggle on={filters.ready} onChange={(v) => set("ready", v)}>
           <Zap data-icon="inline-start" /> Ready
         </Toggle>

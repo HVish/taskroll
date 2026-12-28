@@ -48,11 +48,11 @@ export function AccountMenu({ actor, hosted, onError }: { actor: string; hosted:
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <button type="button" aria-label={`Account: ${actor}`} className="rounded-full outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+          <button type="button" aria-label={`Account: ${actor}`} className="block rounded-full outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
             <Avatar name={actor} />
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="min-w-52">
+        <DropdownMenuContent align="end" className="min-w-64">
           <DropdownMenuLabel className="truncate">{actor}</DropdownMenuLabel>
           <DropdownMenuSeparator />
           <DropdownMenuLabel className="text-xs text-muted-foreground">Theme</DropdownMenuLabel>
@@ -79,8 +79,9 @@ export function AccountMenu({ actor, hosted, onError }: { actor: string; hosted:
               chooseColor(v as Color);
               setColor(v as Color);
             }}
-            className="flex gap-1 px-2 pt-0.5 pb-2"
+            className="flex justify-between px-1.5 pt-0.5 pb-2"
           >
+            {/* Whole pixels, or a circle is drawn a pixel higher than wide. */}
             {COLORS.map((c) => (
               <DropdownMenuPrimitive.RadioItem
                 key={c}
@@ -89,9 +90,9 @@ export function AccountMenu({ actor, hosted, onError }: { actor: string; hosted:
                 aria-label={c}
                 title={c}
                 onSelect={(e) => e.preventDefault()}
-                className="grid size-7 cursor-pointer place-items-center rounded-full outline-none focus:ring-2 focus:ring-foreground/40"
+                className="group grid size-[30px] shrink-0 cursor-pointer place-items-center rounded-full outline-none"
               >
-                <span className="swatch grid size-5.5 place-items-center rounded-full">{c === color && <Check className="size-3.5" />}</span>
+                <span className="swatch grid size-[22px] place-items-center rounded-full ring-offset-2 ring-offset-popover group-focus:ring-2 group-focus:ring-foreground/50">{c === color && <Check className="size-3.5" />}</span>
               </DropdownMenuPrimitive.RadioItem>
             ))}
           </DropdownMenuPrimitive.RadioGroup>

@@ -29,6 +29,7 @@ func said(body string) taskroll.Comment {
 }
 
 func TestKeysInAnyCase(t *testing.T) {
+	t.Parallel()
 	d, v := two(t)
 	if err := v.NewProject(" payments", "Payments"); err != nil {
 		t.Fatal(err)
@@ -56,12 +57,13 @@ func TestKeysInAnyCase(t *testing.T) {
 	if err := d.Export("shop", out); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := created(t).Import("shop", out, "", nil); err != nil {
+	if _, err := created(t).Import("shop", out, "", anyone, nil); err != nil {
 		t.Error(err)
 	}
 }
 
 func TestSettingsAreReplaced(t *testing.T) {
+	t.Parallel()
 	d, v := two(t)
 	p := mustProject(t, d, "SHOP")
 	size := "L"
@@ -140,6 +142,7 @@ func TestSettingsAreReplaced(t *testing.T) {
 
 // The entries of a collection need the collection.
 func TestSettingsKeepCollections(t *testing.T) {
+	t.Parallel()
 	d, p, _ := imported(t)
 	raw, err := d.Settings("SHOP")
 	if err != nil {
@@ -163,6 +166,7 @@ func TestSettingsKeepCollections(t *testing.T) {
 
 // All projects are exported as of one moment, whatever moves meanwhile.
 func TestExportAll(t *testing.T) {
+	t.Parallel()
 	d, v := two(t)
 	stop, done := make(chan bool), make(chan bool)
 	go func() {
@@ -203,7 +207,7 @@ func TestExportAll(t *testing.T) {
 	<-done
 	again := created(t)
 	for _, key := range []string{"SHOP", "API"} {
-		if _, err := again.Import(key, filepath.Join(out, key), "", nil); err != nil {
+		if _, err := again.Import(key, filepath.Join(out, key), "", anyone, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -214,6 +218,7 @@ func TestExportAll(t *testing.T) {
 }
 
 func TestImportRenumbersFields(t *testing.T) {
+	t.Parallel()
 	src := archivedDemo(t)
 	p, err := taskroll.OpenProject(src)
 	if err != nil {
@@ -223,7 +228,7 @@ func TestImportRenumbersFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := created(t)
-	res, err := d.Import("SHOP", src, "", nil)
+	res, err := d.Import("SHOP", src, "", anyone, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +243,7 @@ func TestImportRenumbersFields(t *testing.T) {
 	if _, err := p.Edit("ana", "CAT-004", taskroll.Edit{Fields: map[string]string{"source": "SAV-3 in the old tool"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Import("SAV", src, "", nil); err == nil || !strings.Contains(err.Error(), "CAT-004 mentions SAV-3") {
+	if _, err := d.Import("SAV", src, "", anyone, nil); err == nil || !strings.Contains(err.Error(), "CAT-004 mentions SAV-3") {
 		t.Errorf("%v", err)
 	}
 	// So is a field whose pattern has no room for the new id.
@@ -257,13 +262,14 @@ func TestImportRenumbersFields(t *testing.T) {
 	if err := os.WriteFile(file, []byte(changed), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Import("API", src, "", nil); err == nil || !strings.Contains(err.Error(), "with the new ids in place") {
+	if _, err := d.Import("API", src, "", anyone, nil); err == nil || !strings.Contains(err.Error(), "with the new ids in place") {
 		t.Errorf("%v", err)
 	}
 }
 
 // What a comment says of a former id counts only where that can be true.
 func TestImportFormerIDs(t *testing.T) {
+	t.Parallel()
 	d, _ := two(t)
 	api, shop := export(t, d, "API"), export(t, d, "SHOP")
 	forge := func(body string) string {
@@ -283,10 +289,10 @@ func TestImportFormerIDs(t *testing.T) {
 		"of a project not here":     {"Moved from OPS-1 to SHOP-1; it was OPS-2.", "OPS-2", "SHOP-2"},
 	} {
 		n := created(t)
-		if _, err := n.Import("API", api, "", nil); err != nil {
+		if _, err := n.Import("API", api, "", anyone, nil); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := n.Import("SHOP", forge(c.body), "", nil); err != nil {
+		if _, err := n.Import("SHOP", forge(c.body), "", anyone, nil); err != nil {
 			t.Errorf("%s: %v", name, err)
 			continue
 		}
@@ -299,13 +305,14 @@ func TestImportFormerIDs(t *testing.T) {
 }
 
 func TestImportRefusesNumbersNobodyCounted(t *testing.T) {
+	t.Parallel()
 	d, _ := two(t)
 	shop := export(t, d, "SHOP")
 	rewrite(t, shop, "SHOP-1", func(f *taskroll.File) {
 		f.Epic.Comments = append(f.Epic.Comments, said("Moved SHOP-999999999999999 to API-1 as API-2."))
 	})
 	n := created(t)
-	if _, err := n.Import("SHOP", shop, "", nil); err == nil || !strings.Contains(err.Error(), "it gave out SHOP-999999999999999") {
+	if _, err := n.Import("SHOP", shop, "", anyone, nil); err == nil || !strings.Contains(err.Error(), "it gave out SHOP-999999999999999") {
 		t.Errorf("%v", err)
 	}
 
@@ -323,7 +330,7 @@ func TestImportRefusesNumbersNobodyCounted(t *testing.T) {
 	if _, err := p.Archive("v1", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := n.Import("SHOP", export(t, d, "SHOP"), "", nil); err != nil {
+	if _, err := n.Import("SHOP", export(t, d, "SHOP"), "", anyone, nil); err != nil {
 		t.Fatal(err)
 	}
 	if id, err := mustProject(t, n, "SHOP").CreateEpic("ana", taskroll.NewEpic{Title: "after"}); err != nil || id != "SHOP-4" {
@@ -332,6 +339,7 @@ func TestImportRefusesNumbersNobodyCounted(t *testing.T) {
 }
 
 func TestImportTakesOnlyPlainFiles(t *testing.T) {
+	t.Parallel()
 	d, _ := two(t)
 	secret := filepath.Join(t.TempDir(), "secret.txt")
 	if err := os.WriteFile(secret, []byte("root:secret-line:0\n"), 0o600); err != nil {
@@ -347,7 +355,7 @@ func TestImportTakesOnlyPlainFiles(t *testing.T) {
 		if err := os.Symlink(secret, path); err != nil {
 			t.Fatal(err)
 		}
-		_, err := created(t).Import("SHOP", dir, "", nil)
+		_, err := created(t).Import("SHOP", dir, "", anyone, nil)
 		if err == nil || !strings.Contains(err.Error(), "is not a") || strings.Contains(err.Error(), "secret-line") {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -356,7 +364,7 @@ func TestImportTakesOnlyPlainFiles(t *testing.T) {
 	if err := os.Truncate(filepath.Join(dir, "data", "SHOP-1.jsonl"), maxFile+1); err != nil { // sparse
 		t.Fatal(err)
 	}
-	if _, err := created(t).Import("SHOP", dir, "", nil); err == nil || !strings.Contains(err.Error(), "larger than") {
+	if _, err := created(t).Import("SHOP", dir, "", anyone, nil); err == nil || !strings.Contains(err.Error(), "larger than") {
 		t.Errorf("%v", err)
 	}
 }
@@ -364,6 +372,7 @@ func TestImportTakesOnlyPlainFiles(t *testing.T) {
 // A change that loses an item, rather than archiving or moving it, is a bug
 // somewhere, and is not saved.
 func TestSaveLosesNoItem(t *testing.T) {
+	t.Parallel()
 	d, v := two(t)
 	p := mustProject(t, d, "SHOP")
 	for name, c := range map[string]func(f *taskroll.File) taskroll.Change{

@@ -7,6 +7,7 @@ import { ApiError, api, type Meta, type Row, type Status } from "@/lib/api";
 import { itemLink } from "@/lib/route";
 import { STATUS_NAMES } from "@/lib/status";
 import { cn } from "@/lib/utils";
+import { AssigneeAvatar } from "./Assignee";
 import { ComponentTag, ItemState, SizeBadge } from "./ItemBadges";
 import { Progress, share } from "./Progress";
 import { DropLine, SortHandle, SortSaid, useSorting } from "./Sorting";
@@ -72,6 +73,7 @@ export function ChildItems({ epic, meta, setEpic, onOpen, onCreate, onChanged, o
   // Where an id has a prefix somebody chooses, the one in use goes on. An
   // epic without any needs the whole form, which asks.
   const parts = items.some((r) => r.component); // else the titles have the room
+  const assigned = items.some((r) => r.assignee);
   const keyed = meta.hosted || !!meta.project;
   const series = meta.series[epic.id]?.[0];
 
@@ -164,7 +166,14 @@ export function ChildItems({ epic, meta, setEpic, onOpen, onCreate, onChanged, o
                     <ComponentTag row={row} />
                   </span>
                 )}
-                <span className="flex w-7 justify-center @max-xl:hidden">{row.size && <SizeBadge size={row.size} />}</span>
+                <span className="flex items-center gap-2 @max-xl:hidden">
+                  <span className="flex w-7 justify-center">{row.size && <SizeBadge size={row.size} />}</span>
+                  {assigned && (
+                    <span className="flex w-6">
+                      <AssigneeAvatar row={row} />
+                    </span>
+                  )}
+                </span>
                 <span className="@max-xl:hidden">
                   <ItemState row={row} />
                 </span>
@@ -175,6 +184,7 @@ export function ChildItems({ epic, meta, setEpic, onOpen, onCreate, onChanged, o
                       <ItemState row={row} />
                     </span>
                     {row.size && <SizeBadge size={row.size} />}
+                    <AssigneeAvatar row={row} />
                   </span>
                   <StatusMenu row={row} statuses={meta.statuses} onMove={(s) => move(row, s)} />
                 </span>

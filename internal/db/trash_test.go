@@ -125,7 +125,8 @@ func rawOpen(t *testing.T, dir string) *sql.DB {
 // A database of an earlier version, made by the code that wrote it, comes over
 // whole.
 func TestMigrationLosesNothing(t *testing.T) {
-	for _, from := range []string{"v1", "v2"} {
+	t.Parallel()
+	for _, from := range []string{"v1", "v2", "v3"} {
 		t.Run(from, func(t *testing.T) { migrationLosesNothing(t, from) })
 	}
 }
@@ -145,6 +146,10 @@ func migrationLosesNothing(t *testing.T, from string) {
 		t.Errorf("the rows differ:\n%s\n%s", before, after)
 	}
 	sound(t, d)
+	var assigned int
+	if err := d.sql.QueryRow(`SELECT (SELECT count(*) FROM person) + (SELECT count(*) FROM item WHERE assignee IS NOT NULL)`).Scan(&assigned); err != nil || assigned != 0 {
+		t.Errorf("%d people or assignees out of nowhere, %v", assigned, err)
+	}
 	for _, key := range []string{"SHOP", "API", "OPS"} {
 		sameTrees(t, tree(t, filepath.Join("testdata", from, key)), tree(t, export(t, d, key)))
 	}
@@ -160,7 +165,7 @@ func migrationLosesNothing(t *testing.T, from string) {
 }
 
 func TestMigrationIsAllOrNothing(t *testing.T) {
-	for i, from := range []string{"v1", "v2"} {
+	for i, from := range []string{"v1", "v2", "v3"} {
 		t.Run(from, func(t *testing.T) { migrationIsAllOrNothing(t, from, i+1) })
 	}
 }
@@ -184,6 +189,7 @@ func migrationIsAllOrNothing(t *testing.T, from string, had int) {
 // What is in the trash is in nothing that is read, holds nothing up, and
 // comes back as it was.
 func TestDeleteATask(t *testing.T) {
+	t.Parallel()
 	d, v := two(t)
 	waits := add(t, d, "API", taskroll.NewTask{Title: "waits", Depends: []string{"shop-2 (the first)", "SHOP-3", "a decision"}, Closes: []string{"SHOP-2"}})
 	if _, err := mustProject(t, d, "SHOP").Store("ben").Comment("SHOP-2", "kept"); err != nil {
@@ -281,6 +287,7 @@ func TestDeleteATask(t *testing.T) {
 
 // The last in its epic keeps its place too, before what comes after it.
 func TestRestoreKeepsThePlace(t *testing.T) {
+	t.Parallel()
 	d, v := two(t)
 	add(t, d, "SHOP", taskroll.NewTask{Title: "last"}) // SHOP-4, whose row is newer than API's
 	del(t, v, "SHOP-4")
@@ -299,6 +306,7 @@ func TestRestoreKeepsThePlace(t *testing.T) {
 }
 
 func TestDeleteAnEpic(t *testing.T) {
+	t.Parallel()
 	d, v := two(t)
 	outside := add(t, d, "API", taskroll.NewTask{Title: "waits", Depends: []string{"SHOP-1", "SHOP-3"}})
 	del(t, v, "SHOP-2")
@@ -361,6 +369,7 @@ func TestDeleteAnEpic(t *testing.T) {
 // Whether an epic is done, which work elsewhere waits for, follows what is
 // left in it.
 func TestDeleteSettlesTheEpic(t *testing.T) {
+	t.Parallel()
 	d, v := two(t)
 	outside := add(t, d, "API", taskroll.NewTask{Title: "waits", Depends: []string{"SHOP-1"}})
 	if _, err := mustProject(t, d, "SHOP").Store("ana").SetStatus("SHOP-2", "done", ""); err != nil {
@@ -381,6 +390,7 @@ func TestDeleteSettlesTheEpic(t *testing.T) {
 }
 
 func TestTrashAndArchive(t *testing.T) {
+	t.Parallel()
 	d, v := two(t)
 	shop := mustProject(t, d, "SHOP")
 	if _, err := shop.Store("ana").SetStatus("SHOP-2", "done", ""); err != nil {
@@ -409,6 +419,7 @@ func TestTrashAndArchive(t *testing.T) {
 
 // An export leaves the trash out and gives none of its numbers out again.
 func TestExportWithTrash(t *testing.T) {
+	t.Parallel()
 	d, v := two(t)
 	add(t, d, "SHOP", taskroll.NewTask{Title: "waits", Depends: []string{"SHOP-2", "SHOP-3"}})
 	last := add(t, d, "SHOP", taskroll.NewTask{Title: "last"})
@@ -431,7 +442,7 @@ func TestExportWithTrash(t *testing.T) {
 		t.Errorf("a repository goes on with %s %v", id, err)
 	}
 	d2 := created(t)
-	if _, err := d2.Import("SHOP", dir, "", nil); err != nil {
+	if _, err := d2.Import("SHOP", dir, "", anyone, nil); err != nil {
 		t.Fatal(err)
 	}
 	if it, x := item(t, d2.For("7", anyone), "SHOP-4"); !slices.Equal(it.Depends, []string{"SHOP-3"}) || x.Ready(it) {
@@ -445,6 +456,7 @@ func TestExportWithTrash(t *testing.T) {
 
 // The trash of a project an account may not see is not there for it.
 func TestHiddenTrash(t *testing.T) {
+	t.Parallel()
 	d, _ := two(t)
 	all := d.For("7", anyone)
 	some := d.Board("8", func(_, key string) bool { return key != "SHOP" })
@@ -489,6 +501,7 @@ func TestHiddenTrash(t *testing.T) {
 // Deleting a project leaves nothing that has its key, and nothing else
 // changes.
 func TestDeleteProject(t *testing.T) {
+	t.Parallel()
 	d, _ := two(t)
 	b := d.Board("7", anyone)
 	move := func(id, to string) string {
@@ -585,7 +598,7 @@ func TestDeleteProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	// An export taken before is how a deleted project comes back.
-	if _, err := d.Import("SHOP", kept, "", nil); err != nil {
+	if _, err := d.Import("SHOP", kept, "", anyone, nil); err != nil {
 		t.Fatal(err)
 	}
 	sound(t, d)
@@ -598,6 +611,7 @@ func TestDeleteProject(t *testing.T) {
 // A former id of a project that is not here goes with the project it leads
 // into; one of a project that is stays spent, also beyond what it counted to.
 func TestDeleteProjectWithForeignIDs(t *testing.T) {
+	t.Parallel()
 	d, _ := two(t)
 	b := d.Board("7", anyone)
 	for _, id := range []string{"API-9", "OLD-4"} {
@@ -644,6 +658,7 @@ func TestDeleteProjectWithForeignIDs(t *testing.T) {
 // Whoever opened a project before it was deleted does not write into the one
 // that has its key now.
 func TestReusedKeyIsAnotherProject(t *testing.T) {
+	t.Parallel()
 	d, _ := two(t)
 	b := d.Board("7", anyone)
 	old := mustProject(t, d, "SHOP")
@@ -670,6 +685,7 @@ func TestReusedKeyIsAnotherProject(t *testing.T) {
 
 // Everything at once: each change is made whole or refused, and says why.
 func TestDeleteAmongOtherWrites(t *testing.T) {
+	t.Parallel()
 	d, _ := two(t)
 	b := d.Board("7", anyone)
 	id := add(t, d, "SHOP", taskroll.NewTask{Title: "busy", Depends: []string{"API-2"}})

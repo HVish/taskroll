@@ -66,6 +66,7 @@ func item(t *testing.T, v *View, id string) (it taskroll.Item, x *taskroll.Index
 }
 
 func TestProjects(t *testing.T) {
+	t.Parallel()
 	d, v := two(t)
 	for key, name := range map[string]string{"SHOP": "Again", "shop": "x", "ALL": "x", "A": "x", "TOOLONGAKEY": "x", "NEW": "  "} {
 		if err := v.NewProject(key, name); err == nil {
@@ -124,6 +125,7 @@ func TestProjects(t *testing.T) {
 }
 
 func TestIDsArePlainAndOnlyTheServers(t *testing.T) {
+	t.Parallel()
 	d, _ := two(t)
 	p := mustProject(t, d, "SHOP")
 	for name, n := range map[string]taskroll.NewTask{"id": {ID: "SHOP-9"}, "series": {Series: "PAY"}} {
@@ -144,6 +146,7 @@ func TestIDsArePlainAndOnlyTheServers(t *testing.T) {
 }
 
 func TestMoveToAnotherProject(t *testing.T) {
+	t.Parallel()
 	d, v := two(t)
 	waits := add(t, d, "SHOP", taskroll.NewTask{Title: "waits", Depends: []string{"SHOP-2 in production", "a decision"}, Closes: []string{"SHOP-2"}})
 	far := add(t, d, "API", taskroll.NewTask{Title: "far", Depends: []string{"shop-2"}})
@@ -245,7 +248,7 @@ func TestMoveToAnotherProject(t *testing.T) {
 	for _, order := range [][]string{{"SHOP", "API", "OPS"}, {"OPS", "API", "SHOP"}} {
 		again := created(t)
 		for _, key := range order {
-			if _, err := again.Import(key, parts[key], "", nil); err != nil {
+			if _, err := again.Import(key, parts[key], "", anyone, nil); err != nil {
 				t.Fatalf("%v: %v", order, err)
 			}
 		}
@@ -264,6 +267,7 @@ func TestMoveToAnotherProject(t *testing.T) {
 
 // Moves, edits and new tasks at once neither lose nor repeat anything.
 func TestMovesAtOnce(t *testing.T) {
+	t.Parallel()
 	d, v := two(t)
 	var wg sync.WaitGroup
 	for i := range 12 {
@@ -299,6 +303,7 @@ func TestMovesAtOnce(t *testing.T) {
 
 // What an account may not see leaks through nothing it is given.
 func TestDeniedProjectDoesNotLeak(t *testing.T) {
+	t.Parallel()
 	d, all := two(t)
 	open := add(t, d, "SHOP", taskroll.NewTask{Title: "waits", Depends: []string{"API-2 after review", "SHOP-2"}, Closes: []string{"API-3"}})
 	add(t, d, "API", taskroll.NewTask{Title: "secret title", Depends: []string{"SHOP-3"}})
@@ -439,6 +444,7 @@ func TestDeniedProjectDoesNotLeak(t *testing.T) {
 }
 
 func TestArchivedInProjects(t *testing.T) {
+	t.Parallel()
 	d, v := two(t)
 	add(t, d, "SHOP", taskroll.NewTask{Title: "waits", Depends: []string{"API-2"}})
 	p := mustProject(t, d, "API")
@@ -460,7 +466,7 @@ func TestArchivedInProjects(t *testing.T) {
 		t.Errorf("%s %v", id, err)
 	}
 	again := created(t)
-	if _, err := again.Import("API", export(t, d, "API"), "", nil); err != nil {
+	if _, err := again.Import("API", export(t, d, "API"), "", anyone, nil); err != nil {
 		t.Fatal(err)
 	}
 	if id, err := mustProject(t, again, "API").CreateEpic("ana", taskroll.NewEpic{Title: "x"}); err != nil || id != "API-5" {
@@ -476,7 +482,14 @@ func TestTenThousandItems(t *testing.T) {
 	if testing.Short() {
 		t.Skip("slow")
 	}
+	if raceDetector { // which has no limit to keep; see below
+		t.Parallel()
+	}
 	d, v := two(t)
+	if _, err := d.SignedIn("7", "robin"); err != nil {
+		t.Fatal(err)
+	}
+	mustAssign(t, v, "SHOP-2", "me", "robin") // and so all the copies of it below
 	p := mustProject(t, d, "SHOP")
 	err := p.Records.Write(func(w *taskroll.Writing) (taskroll.Change, error) {
 		f := w.Files[0]
@@ -535,6 +548,7 @@ func TestTenThousandItems(t *testing.T) {
 }
 
 func TestNoProject(t *testing.T) {
+	t.Parallel()
 	var none *NoProjectError
 	if _, err := created(t).For("7", anyone).Project("SHOP"); !errors.As(err, &none) {
 		t.Errorf("%v", err)

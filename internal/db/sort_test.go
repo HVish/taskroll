@@ -109,6 +109,7 @@ func sorting(t *testing.T) (*DB, *View) {
 }
 
 func TestReorder(t *testing.T) {
+	t.Parallel()
 	d, v := sorting(t)
 	records := dumpRecords(t, d)
 	for _, c := range []struct {
@@ -182,6 +183,7 @@ func dumpRecords(t *testing.T, d *DB) (out string) {
 }
 
 func TestReorderRefuses(t *testing.T) {
+	t.Parallel()
 	d, v := sorting(t)
 	if err := v.NewProject("HID", "Hidden"); err != nil {
 		t.Fatal(err)
@@ -246,6 +248,7 @@ func TestReorderRefuses(t *testing.T) {
 }
 
 func TestReorderArchived(t *testing.T) {
+	t.Parallel()
 	d, v := sorting(t)
 	p := mustProject(t, d, "SHOP")
 	if _, err := p.Store("ana").SetStatus("SHOP-8", "done", ""); err != nil {
@@ -266,6 +269,7 @@ func TestReorderArchived(t *testing.T) {
 // What is new, or comes from elsewhere, goes last; what comes back from the
 // trash is between the neighbours it had.
 func TestPlacesOfOthers(t *testing.T) {
+	t.Parallel()
 	d, v := sorting(t)
 	del(t, v, "SHOP-6") // the last keeps its place before what comes after
 	del(t, v, "SHOP-3")
@@ -319,6 +323,7 @@ func TestPlacesOfOthers(t *testing.T) {
 // Ten thousand times an item is put right after the same one, and as often
 // right before it.
 func TestReorderAtOneSpot(t *testing.T) {
+	t.Parallel()
 	d, v := two(t)
 	for i := range 40 {
 		add(t, d, "SHOP", taskroll.NewTask{Title: fmt.Sprint(i)})
@@ -383,6 +388,7 @@ func TestReorderAtOneSpot(t *testing.T) {
 // Several people sort, add, delete and move at once: nothing is lost, and
 // no two have one rank, which the database would refuse.
 func TestReorderAmongOtherWrites(t *testing.T) {
+	t.Parallel()
 	d, v := sorting(t)
 	for i := range 6 {
 		add(t, d, "SHOP", taskroll.NewTask{Title: fmt.Sprint(i)})
@@ -440,6 +446,7 @@ func TestReorderAmongOtherWrites(t *testing.T) {
 // The order goes out with an export and comes back with an import. An export
 // of a project nobody sorted says nothing of it, as before.
 func TestExportKeepsTheOrder(t *testing.T) {
+	t.Parallel()
 	d, v := sorting(t)
 	for name, text := range tree(t, export(t, d, "SHOP")) {
 		if strings.Contains(text, `"order"`) {
@@ -470,7 +477,7 @@ func TestExportKeepsTheOrder(t *testing.T) {
 		t.Errorf("in a repository: %s", have)
 	}
 	back := created(t)
-	if _, err := back.Import("SHOP", dir, "", nil); err != nil {
+	if _, err := back.Import("SHOP", dir, "", anyone, nil); err != nil {
 		t.Fatal(err)
 	}
 	bv := back.For("7", anyone)
@@ -488,6 +495,7 @@ func TestExportKeepsTheOrder(t *testing.T) {
 // A database from before the sorting has the order it had: items by their
 // lines, epics by number, and what is in its trash in between.
 func TestMigrationKeepsTheOrder(t *testing.T) {
+	t.Parallel()
 	d, err := Open(oldCopy(t, "v2"))
 	if err != nil {
 		t.Fatal(err)

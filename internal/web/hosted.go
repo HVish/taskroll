@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
@@ -68,6 +70,11 @@ type HostedConfig struct {
 	State        string   // directory for the tokens and the log of changes
 	// Projects are what an account may see and change.
 	Projects func(account string) Projects
+	// SignedIn is told of an account that signs in, by the name it can be shown
+	// by, if any, and returns the name it goes by.
+	SignedIn func(account, name string) (string, error)
+	// Name is what an account goes by, "" for one that is not known.
+	Name func(account string) (string, error)
 	// Run runs one command for an account, as actor.
 	Run func(account, actor string, req CommandRequest) (Ran, error)
 	// Check reports whether the records can be read.
@@ -369,7 +376,7 @@ func returnTo(raw string) string {
 
 // viewQuery is what the UI keeps in an address: the filters and the item in
 // the panel (web/src/lib/route.ts writes them).
-var viewQuery = []string{"status", "epic", "type", "label", "component", "size", "text", "ready", "blocked", "all", "item"}
+var viewQuery = []string{"status", "epic", "type", "label", "component", "assignee", "size", "text", "ready", "blocked", "all", "item"}
 
 // attempt is one sign-in in progress. It travels in the browser's own
 // cookie, so the server keeps nothing for a stranger, and an answer from the
@@ -502,8 +509,16 @@ func (h *Hosted) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	if !slices.Contains(h.cfg.Accounts, account) {
 		log.Printf("sign-in: refused account %q (%q)", account, name)
+		as := ""
+		if name != "" {
+			as = " as <code>" + html.EscapeString(name) + "</code>"
+		}
 		notice(w, http.StatusForbidden, "This account has no access",
-			"<p>You are signed in to the identity provider as <code>"+html.EscapeString(name)+"</code>, account id <code>"+html.EscapeString(account)+"</code>. Whoever runs this server can add that id.</p>")
+			"<p>You are signed in to the identity provider"+as+", account id <code>"+html.EscapeString(account)+"</code>. Whoever runs this server can add that id.</p>")
+		return
+	}
+	if name, err = h.cfg.SignedIn(account, name); err != nil {
+		h.signInFailed(w, http.StatusInternalServerError, "The server could not keep the sign-in.", err)
 		return
 	}
 	id := secret()
@@ -526,7 +541,8 @@ func (h *Hosted) callback(w http.ResponseWriter, r *http.Request) {
 }
 
 // identify trades the code for the ID token and returns the account it
-// names. The access token that comes with it goes no further than here.
+// names, and a name to show for it, "" when it has none. The access token that
+// comes with it goes no further than here.
 func (h *Hosted) identify(ctx context.Context, p *oidc.Provider, conf *oauth2.Config, code string, a attempt) (account, name string, err error) {
 	t, err := conf.Exchange(ctx, code, oauth2.VerifierOption(a.Verifier))
 	if err != nil {
@@ -550,12 +566,28 @@ func (h *Hosted) identify(ctx context.Context, p *oidc.Provider, conf *oauth2.Co
 	if err := id.Claims(&claims); err != nil {
 		return "", "", err
 	}
-	for _, n := range []string{claims.Username, claims.Name, id.Subject} {
-		if n = strings.Join(strings.Fields(n), " "); n != "" {
-			return id.Subject, n, nil
+	if id.Subject == "" {
+		return "", "", errors.New("the id_token names no account")
+	}
+	return id.Subject, nameOf(id.Subject, claims.Name, claims.Username), nil
+}
+
+// nameOf is the first of the names that can be shown for an account. Its id
+// is not one, and neither is an e-mail address, which some providers have as
+// the name of a user, nor what the server calls an account without a name.
+func nameOf(account string, names ...string) string {
+	for _, n := range names {
+		n = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+			if taskroll.Visible(r) || unicode.IsSpace(r) {
+				return r
+			}
+			return -1
+		}, n)), " ")
+		if n != account && !taskroll.Unnamed(n) && taskroll.CheckPersonName(n) == nil {
+			return n
 		}
 	}
-	return "", "", errors.New("the id_token names no account")
+	return ""
 }
 
 // command runs one command for the holder of an access token.
@@ -573,7 +605,14 @@ func (h *Hosted) command(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusBadRequest, err.Error())
 		return
 	}
-	actor := t.User + " (" + t.Name + ")"
+	// The name of now, not of when the token was made.
+	name, err := h.cfg.Name(t.Account)
+	if err != nil {
+		log.Printf("command: %v", err)
+		refuse(http.StatusInternalServerError, "the server could not read who you are")
+		return
+	}
+	actor := cmp.Or(name, nameOf(t.Account, t.User), "unnamed account") + " (" + t.Name + ")"
 	select {
 	case h.running <- struct{}{}:
 		defer func() { <-h.running }()

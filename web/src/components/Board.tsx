@@ -5,6 +5,7 @@ import type { Project, Row, Status } from "@/lib/api";
 import { EpicTag } from "@/lib/epics";
 import { openFrom } from "@/lib/route";
 import { BOARD_STATUSES, RECENT_DONE_DAYS, STATUS_NAMES } from "@/lib/status";
+import { AssigneeAvatar, personText } from "./Assignee";
 import { ItemState, LabelTags, SizeBadge } from "./ItemBadges";
 import { ProjectTag } from "./ProjectHeader";
 import { TypeIcon } from "./StatusIcon";
@@ -56,7 +57,7 @@ export function Board({ rows, projects, only, showDone, hiddenDone, onShowAllDon
                 <article
                   key={row.id}
                   role="button"
-                  aria-label={`${row.id}: ${row.title}`}
+                  aria-label={`${row.id}: ${row.title}` + (row.assignee ? `, assigned to ${personText(row.assignee)}` : "")}
                   tabIndex={0}
                   draggable
                   onDragStart={(e) => e.dataTransfer.setData("text/plain", row.id)}
@@ -75,12 +76,14 @@ export function Board({ rows, projects, only, showDone, hiddenDone, onShowAllDon
                     {row.epic && <EpicTag id={row.epic} onOpen={onOpen} />}
                     <LabelTags row={row} />
                   </div>
-                  <div className="mt-2.5 flex items-center gap-1.5 text-xs">
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs">
                     <TypeIcon type={row.type} />
-                    <span className={cn("font-medium text-muted-foreground", status === "done" && "line-through")}>{row.id}</span>
-                    <span className="ml-auto" />
-                    <ItemState row={row} />
-                    {row.size && <SizeBadge size={row.size} />}
+                    <span className={cn("font-medium whitespace-nowrap text-muted-foreground", status === "done" && "line-through")}>{row.id}</span>
+                    <span className="ml-auto flex items-center gap-1.5">
+                      <ItemState row={row} />
+                      {row.size && <SizeBadge size={row.size} />}
+                      <AssigneeAvatar row={row} />
+                    </span>
                   </div>
                 </article>
               ))}
