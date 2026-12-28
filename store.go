@@ -3,13 +3,13 @@ package taskroll
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -72,17 +72,20 @@ func Load(trackerDir string) ([]*File, error) {
 		}
 		files = append(files, f)
 	}
-	sort.SliceStable(files, func(i, j int) bool {
-		a, b := files[i], files[j]
-		if a.IsEpic() != b.IsEpic() {
-			return a.IsEpic()
-		}
-		if a.IsEpic() {
-			return a.Number() < b.Number()
-		}
-		return filepath.Base(a.Path) < filepath.Base(b.Path)
-	})
+	SortFiles(files)
 	return files, nil
+}
+
+func compareFiles(a, b *File) int {
+	switch {
+	case a.IsEpic() && b.IsEpic():
+		return cmp.Compare(a.Number(), b.Number())
+	case a.IsEpic():
+		return -1
+	case b.IsEpic():
+		return 1
+	}
+	return cmp.Compare(filepath.Base(a.Path), filepath.Base(b.Path))
 }
 
 // LoadFile reads one record file. A file named epic-* holds an epic; any

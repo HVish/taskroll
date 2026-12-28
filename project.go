@@ -28,6 +28,11 @@ type Project struct {
 	Link func(it Item) string
 	// Now is the clock every stamp reads; nil means time.Now.
 	Now func() time.Time
+	// Records holds the records when they are not files in Dir, which is then
+	// empty. Nothing is generated for such a project.
+	Records Records
+
+	settings []byte // the settings as written, when they are not in Dir
 }
 
 // ErrNotInitialised is returned by writes to a directory with no records.
@@ -45,6 +50,9 @@ func OpenProject(dir string) (*Project, error) {
 // Initialised reports whether the directory holds records: a data directory
 // exists, made by init.
 func (p *Project) Initialised() bool {
+	if p.Records != nil {
+		return true
+	}
 	st, err := os.Stat(DataDir(p.Dir))
 	return err == nil && st.IsDir()
 }
@@ -62,6 +70,9 @@ func (p *Project) Markdown() Markdown { return p.Settings.Markdown() }
 // Store returns the writer for the project, acting as actor. Every change
 // it makes regenerates every view before the lock is released.
 func (p *Project) Store(actor string) *Store {
+	if p.Records != nil {
+		return &Store{Records: p.Records, Actor: actor, Now: p.now}
+	}
 	return &Store{Dir: p.Dir, Actor: actor, Now: p.now, Render: p.RenderAll}
 }
 
@@ -74,7 +85,7 @@ type Snapshot struct {
 
 // Load reads and cross-checks every record.
 func (p *Project) Load() (*Snapshot, error) {
-	files, err := Load(p.Dir)
+	files, err := p.files()
 	if err != nil {
 		return nil, err
 	}

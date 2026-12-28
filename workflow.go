@@ -2,7 +2,6 @@ package taskroll
 
 import (
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -25,6 +24,8 @@ type Store struct {
 	// Render regenerates whatever the project derives from the records. It
 	// runs inside the lock, so a view never reflects half a change.
 	Render func() error
+	// Records, when set, holds the records instead of files in Dir.
+	Records Records
 }
 
 func (s *Store) now() time.Time {
@@ -43,6 +44,15 @@ func (s *Store) Today() string { return s.now().Format("2006-01-02") }
 // Mutate runs fn over every file under the lock. fn returns the files it
 // changed or created; they are checked together with the rest and saved.
 func (s *Store) Mutate(fn func(files []*File) ([]*File, error)) error {
+	if s.Records != nil {
+		return s.Records.Write(func(files []*File) (Change, error) {
+			changed, err := fn(files)
+			if err != nil {
+				return Change{}, err
+			}
+			return Change{Files: changed}, withChanged(files, changed)
+		})
+	}
 	unlock, err := Lock(s.Dir)
 	if err != nil {
 		return err
@@ -56,13 +66,7 @@ func (s *Store) Mutate(fn func(files []*File) ([]*File, error)) error {
 	if err != nil {
 		return err
 	}
-	all := files
-	for _, c := range changed {
-		if !slices.ContainsFunc(files, func(f *File) bool { return filepath.Clean(f.Path) == filepath.Clean(c.Path) }) {
-			all = append(all, c)
-		}
-	}
-	if err := Check(all); err != nil {
+	if err := withChanged(files, changed); err != nil {
 		return err
 	}
 	for _, f := range changed {

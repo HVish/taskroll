@@ -5,6 +5,7 @@
 Format 1.2, record schema 1. A tracker kept in its repository is unchanged. A repository that names a server needs this release on every machine: earlier ones stop on its `.taskroll.json` with an unknown `server` key.
 
 - `taskroll server` hosts a tracker for several people and machines: the board with OpenID Connect sign-in for the accounts listed, access tokens for the commands, a link per item (`/PAY-001`) and a log of every change. See "Hosting a tracker" in the README.
+- A server keeps its tasks in a SQLite database, `taskroll.db`: a change is saved whole or not at all, and is on the disk before it is reported. `server import KEY DIR` copies a tracker's files in as a project and checks the copy; `server export KEY DIR` writes them back. A tracker in a repository stays files.
 - `"server"` in `.taskroll.json`, written by `init --server`, says the tracker is on a server. The commands then run there, with the same flags and output.
 - `taskroll login` signs a machine in through the browser and gives it an access token of its own; `--paste` takes one made on the board. `logout` forgets it.
 - `taskroll server setup` writes the server's settings, any OpenID Connect provider's among them, to `~/.taskroll` (or `TASKROLL_HOME`).
@@ -16,7 +17,7 @@ Format 1.2, record schema 1. A tracker kept in its repository is unchanged. A re
 - Releases carry binaries for macOS and Linux with their checksums.
 - `Dockerfile` builds the server as an image.
 - Built with Go 1.26.12, which fixes GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http`.
-- Go API: `NewTask.Description`, `Project.Edit` with `Edit` and `ListEdit`, `Store.If`, `Index.Ref`, `Config.Server`, `ServerURL`, `InitServer` and `Project.Link`. A host that reads `Config.Dir` itself must expect it to be empty when `Server` is set.
+- Go API: `Records`, `Change`, `NewProject`, `Project.Records` and `Project.SettingEntries` for records kept elsewhere than in files, `SortFiles`, `NewTask.Description`, `Project.Edit` with `Edit` and `ListEdit`, `Store.If`, `Index.Ref`, `Config.Server`, `ServerURL`, `InitServer` and `Project.Link`. A host that reads `Config.Dir` itself must expect it to be empty when `Server` is set.
 
 ## v0.4.0 (2026-12-05)
 

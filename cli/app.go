@@ -244,8 +244,12 @@ func warn(w *os.File, format string, a ...any) {
 }
 
 // regenerated is what a write prints: the store rendered every view before
-// it released the lock.
-func regenerated(o out) { o.line("regenerated the generated files") }
+// it released the lock. A server's database has no views.
+func regenerated(o out, p *taskroll.Project) {
+	if p.Records == nil {
+		o.line("regenerated the generated files")
+	}
+}
 
 // splitCSV turns a comma-separated flag into trimmed entries, dropping empties
 // so `--depends ""` means "none" rather than one blank dependency.
@@ -335,7 +339,7 @@ func (tr *tracker) addCmd() *cobra.Command {
 		}
 		o := out{cmd.OutOrStdout()}
 		o.printf("added to %s:\n  %s\n", t.Epic, p.Markdown().RenderLine(it))
-		regenerated(o)
+		regenerated(o, p)
 		return nil
 	}
 	fl := cmd.Flags()
@@ -381,7 +385,7 @@ func (tr *tracker) epicCmd() *cobra.Command {
 			}
 			o := out{cmd.OutOrStdout()}
 			o.printf("created %s\n", id)
-			regenerated(o)
+			regenerated(o, p)
 			return nil
 		},
 	}
