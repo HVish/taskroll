@@ -49,11 +49,10 @@ type Hosted struct {
 	mu        sync.Mutex
 	sessions  map[[32]byte]hostedSession
 	approvals map[[32]byte]approval
-	providers struct {
-		sync.Mutex
-		p *oidc.Provider
-	}
-	now func() time.Time
+	running   chan struct{}
+	provider  discovery
+	now       func() time.Time
+	unlock    func()
 }
 
 // HostedConfig is what a hosted server is started with.
@@ -88,7 +87,8 @@ type CommandReply struct {
 }
 
 const (
-	maxCommand  = 1 << 20
+	maxCommand  = 256 << 10
+	maxRunning  = 8 // commands at once; the rest wait
 	sessionLife = 7 * 24 * time.Hour
 	loginLife   = 10 * time.Minute
 )
@@ -122,6 +122,16 @@ func NewHosted(cfg HostedConfig) (*Hosted, error) {
 	if slices.Contains(cfg.Accounts, "") {
 		return nil, errors.New("an account's id must not be empty")
 	}
+	unlock, err := lockState(cfg.State)
+	if err != nil {
+		return nil, err
+	}
+	opened := false
+	defer func() {
+		if !opened {
+			unlock()
+		}
+	}()
 	tokens, err := openTokens(cfg.State)
 	if err != nil {
 		return nil, err
@@ -132,11 +142,18 @@ func NewHosted(cfg HostedConfig) (*Hosted, error) {
 	}
 	h := &Hosted{
 		Server: &Server{Open: cfg.Open, host: u.Host}, cfg: cfg, tokens: tokens, audit: audit,
-		loopback: u.Scheme == "http", sessions: map[[32]byte]hostedSession{}, approvals: map[[32]byte]approval{}, now: time.Now,
+		loopback: u.Scheme == "http", sessions: map[[32]byte]hostedSession{}, approvals: map[[32]byte]approval{}, running: make(chan struct{}, maxRunning), now: time.Now,
 	}
-	h.changed = func(actor string, args []string, err error) { audit.add(h.now(), actor, "board", args, err) }
+	h.changed = func(s session, args []string, err error) {
+		audit.add(h.now(), auditEntry{Account: s.account, Actor: s.actor, Via: "board", Args: args}, err)
+	}
+	h.unlock = unlock
+	opened = true
 	return h, nil
 }
+
+// Close gives the state directory up, for another server to use.
+func (h *Hosted) Close() { h.unlock() }
 
 // issuerURL checks an issuer as a server's address is checked, but for the
 // path some providers have.
@@ -327,20 +344,56 @@ type attempt struct {
 	State, Nonce, Verifier, To string
 }
 
-// provider discovers the identity provider on first use, so the server
-// starts, and tokens work, while the provider is down.
-func (h *Hosted) provider(ctx context.Context) (*oidc.Provider, *oauth2.Config, error) {
-	h.providers.Lock()
-	defer h.providers.Unlock()
-	if h.providers.p == nil {
-		p, err := oidc.NewProvider(ctx, h.cfg.Issuer)
-		if err != nil {
-			return nil, nil, err
-		}
-		h.providers.p = p
+// discovery finds the identity provider on first use, so the server starts,
+// and tokens work, while the provider is down. Everyone waiting shares one
+// attempt, and a failure answers for retryAfter, so that strangers asking for
+// the sign-in cannot queue up behind a provider that hangs.
+type discovery struct {
+	mu     sync.Mutex
+	p      *oidc.Provider
+	err    error
+	failed time.Time
+	trying chan struct{} // closed when the attempt ends; nil when there is none
+}
+
+const retryAfter = 5 * time.Second
+
+func (d *discovery) get(ctx context.Context, issuer string) (*oidc.Provider, error) {
+	d.mu.Lock()
+	if d.p != nil || (d.err != nil && time.Since(d.failed) < retryAfter) {
+		defer d.mu.Unlock()
+		return d.p, d.err
 	}
-	return h.providers.p, &oauth2.Config{
-		ClientID: h.cfg.ClientID, ClientSecret: h.cfg.ClientSecret, Endpoint: h.providers.p.Endpoint(),
+	if d.trying == nil {
+		done := make(chan struct{})
+		d.trying = done
+		go func() {
+			p, err := oidc.NewProvider(withClient(context.Background()), issuer)
+			d.mu.Lock()
+			d.p, d.err, d.failed, d.trying = p, err, time.Now(), nil
+			d.mu.Unlock()
+			close(done)
+		}()
+	}
+	trying := d.trying
+	d.mu.Unlock()
+	select {
+	case <-trying:
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.p, d.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (h *Hosted) client(ctx context.Context) (*oidc.Provider, *oauth2.Config, error) {
+	p, err := h.provider.get(ctx, h.cfg.Issuer)
+	if err != nil {
+		return nil, nil, err
+	}
+	return p, &oauth2.Config{
+		ClientID: h.cfg.ClientID, ClientSecret: h.cfg.ClientSecret, Endpoint: p.Endpoint(),
 		RedirectURL: h.cfg.URL + CallbackPath, Scopes: []string{oidc.ScopeOpenID, "profile"},
 	}, nil
 }
@@ -355,7 +408,7 @@ func (h *Hosted) signInFailed(w http.ResponseWriter, status int, why string, err
 }
 
 func (h *Hosted) login(w http.ResponseWriter, r *http.Request) {
-	_, conf, err := h.provider(withClient(r.Context()))
+	_, conf, err := h.client(r.Context())
 	if err != nil {
 		h.signInFailed(w, http.StatusBadGateway, "The identity provider did not answer.", err)
 		return
@@ -393,7 +446,7 @@ func (h *Hosted) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := withClient(r.Context())
-	p, conf, err := h.provider(ctx)
+	p, conf, err := h.client(ctx)
 	if err != nil {
 		h.signInFailed(w, http.StatusBadGateway, "The identity provider did not answer.", err)
 		return
@@ -419,7 +472,7 @@ func (h *Hosted) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	h.sessions[sha256.Sum256([]byte(id))] = hostedSession{session{account: account, actor: name, csrf: secret()}, now.Add(sessionLife)}
 	h.mu.Unlock()
-	h.audit.add(now, name, "board", []string{"sign-in"}, nil)
+	h.changed(session{account: account, actor: name}, []string{"sign-in"}, nil)
 	http.SetCookie(w, h.cookie("session", id, sessionLife))
 	to := returnTo(a.To)
 	if to == "" {
@@ -477,9 +530,15 @@ func (h *Hosted) command(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := t.User + " (" + t.Name + ")"
+	select {
+	case h.running <- struct{}{}:
+		defer func() { <-h.running }()
+	case <-r.Context().Done():
+		return
+	}
 	output, write, err := h.cfg.Run(actor, req.Args)
 	if write {
-		h.audit.add(h.now(), actor, "command", req.Args, err)
+		h.audit.add(h.now(), auditEntry{Account: t.Account, Token: t.ID, Actor: actor, Via: "command", Args: req.Args}, err)
 	}
 	if err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, CommandReply{Output: output, Error: err.Error()})
@@ -506,7 +565,7 @@ func (h *Hosted) createToken(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnprocessableEntity, err)
 		return
 	}
-	h.audit.add(h.now(), s.actor, "board", []string{"token create", t.Name}, nil)
+	h.changed(s, []string{"token create", t.ID, t.Name}, nil)
 	writeJSON(w, http.StatusOK, struct {
 		TokenInfo
 		Token string `json:"token"`
@@ -520,6 +579,6 @@ func (h *Hosted) revokeToken(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnprocessableEntity, err)
 		return
 	}
-	h.audit.add(h.now(), s.actor, "board", []string{"token revoke", t.Name}, nil)
+	h.changed(s, []string{"token revoke", t.ID, t.Name}, nil)
 	writeJSON(w, http.StatusOK, t)
 }

@@ -6,15 +6,18 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -39,12 +42,7 @@ func servedDemo(t *testing.T) (server *repo, client *repo, url string) {
 			t.Fatal(err)
 		}
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
+	addr := freeAddr(t)
 	url = "http://" + addr
 	c := exec.Command(bin, "server", "--url", url, "--listen", addr, "--data", server.dir, "--issuer", "http://127.0.0.1:1",
 		"--client-id", "x", "--client-secret-file", filepath.Join(state, "secret"), "--account", "7")
@@ -127,7 +125,7 @@ func TestServerRunsTheSameCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want(t, string(log), `"actor":"robin (laptop)","via":"command","args":["done","CO-005"`)
+	want(t, string(log), `"account":"7","token":"a","actor":"robin (laptop)","via":"command","args":["done","CO-005"`)
 	if strings.Contains(string(log), `"args":["list"`) {
 		t.Error("the log of changes holds reads")
 	}
@@ -220,12 +218,7 @@ func TestSetupAndBrowserLogin(t *testing.T) {
 	r := newRepo(t)
 	home := filepath.Join(t.TempDir(), "taskroll-home")
 	r.env = append(r.env, "TASKROLL_HOME="+home, "TASKROLL_TOKEN=", "TASKROLL_SERVER=")
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
+	addr := freeAddr(t)
 	server := "http://" + addr
 	secret := filepath.Join(t.TempDir(), "secret")
 	if err := os.WriteFile(secret, []byte("s3cret"), 0o600); err != nil {
@@ -246,73 +239,24 @@ func TestSetupAndBrowserLogin(t *testing.T) {
 		t.Error("the settings hold the client secret")
 	}
 
-	c := exec.Command(bin, "server")
-	c.Dir, c.Env, c.Stderr = r.dir, r.env, os.Stderr
-	if err := c.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = c.Process.Signal(syscall.SIGTERM); _ = c.Wait() })
-	for i := 0; ; i++ {
-		if res, err := http.Get(server + "/healthz"); err == nil {
-			_ = res.Body.Close()
-			break
-		} else if i > 100 {
-			t.Fatal(err)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	r.startServer(server)
 
 	r.tr("init", "--server", server)
-	login := exec.Command(bin, "login", "--no-browser", "--name", "test machine")
-	login.Dir, login.Env = r.dir, r.env
-	stdout := &strings.Builder{}
-	login.Stdout = stdout
-	stderr, err := login.StderrPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := login.Start(); err != nil {
-		t.Fatal(err)
-	}
-	var address string
-	for sc := bufio.NewScanner(stderr); address == "" && sc.Scan(); {
-		if line := strings.TrimSpace(sc.Text()); strings.HasPrefix(line, server) {
-			address = line
-		}
-	}
-	// What the browser does: sign in, press Approve, follow the answer.
-	jar, _ := cookiejar.New(nil)
-	browser := &http.Client{Jar: jar}
-	page := fetch(t, browser, address)
-	_, rest, _ := strings.Cut(page, `name="taskroll-token" content="`)
-	csrf, _, _ := strings.Cut(rest, `"`)
+	login, address, stdout, _ := r.startLogin(server)
+	browser := newBrowser()
+	redirect := approve(t, browser, address, server)
 	at, err := url.Parse(address)
 	if err != nil {
 		t.Fatal(err)
 	}
 	q := at.Query()
-	body := fmt.Sprintf(`{"port":%s,"state":%q,"challenge":%q,"name":%q}`, q.Get("port"), q.Get("state"), q.Get("challenge"), q.Get("name"))
-	req, _ := http.NewRequest(http.MethodPost, server+"/api/approve", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", server)
-	req.Header.Set("X-Taskroll-Token", csrf)
-	res, err := browser.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var reply struct{ Redirect string }
-	err = json.NewDecoder(res.Body).Decode(&reply)
-	_ = res.Body.Close()
-	if err != nil || reply.Redirect == "" {
-		t.Fatalf("approve: %s %v", res.Status, err)
-	}
 	// A stranger's guess at the port does not end the wait.
 	if res, err := http.Get("http://127.0.0.1:" + q.Get("port") + "/?code=x&state=wrong"); err != nil || res.StatusCode != http.StatusNotFound {
 		t.Errorf("a wrong state: %v", err)
 	} else {
 		_ = res.Body.Close()
 	}
-	want(t, fetch(t, browser, reply.Redirect), "go back to the terminal")
+	want(t, fetch(t, browser, redirect), "go back to the terminal")
 	if err := login.Wait(); err != nil {
 		t.Fatalf("login: %v", err)
 	}
@@ -323,6 +267,196 @@ func TestSetupAndBrowserLogin(t *testing.T) {
 	r.tr("epic", "new", "--slug", "first", "--title", "First")
 	r.tr("add", "--epic", "epic-0-first", "--id", "FST-001", "--title", "It works")
 	want(t, r.tr("show", "FST-001"), "It works", server+"/FST-001")
+}
+
+// startServer runs `server` on the settings in the repository's home.
+func (r *repo) startServer(url string) {
+	r.t.Helper()
+	c := exec.Command(bin, "server")
+	c.Dir, c.Env, c.Stderr = r.dir, r.env, os.Stderr
+	if err := c.Start(); err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() { _ = c.Process.Signal(syscall.SIGTERM); _ = c.Wait() })
+	for i := 0; ; i++ {
+		if res, err := http.Get(url + "/healthz"); err == nil {
+			_ = res.Body.Close()
+			return
+		} else if i > 100 {
+			r.t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// startLogin runs `login` up to the address it prints. What it prints later
+// is complete once it has been waited for.
+func (r *repo) startLogin(server string) (login *exec.Cmd, address string, stdout *strings.Builder, stderr chan string) {
+	r.t.Helper()
+	login = exec.Command(bin, "login", "--no-browser", "--name", "test machine")
+	login.Dir, login.Env = r.dir, r.env
+	stdout, stderr = &strings.Builder{}, make(chan string, 1)
+	login.Stdout = stdout
+	out, w, err := os.Pipe()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	login.Stderr = w
+	if err := login.Start(); err != nil {
+		r.t.Fatal(err)
+	}
+	_ = w.Close()
+	found := make(chan string, 1)
+	go func() {
+		var all strings.Builder
+		sc := bufio.NewScanner(out)
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			all.WriteString(line + "\n")
+			if strings.HasPrefix(line, server+"/") {
+				found <- line
+			}
+		}
+		stderr <- all.String()
+	}()
+	select {
+	case address = <-found:
+	case <-time.After(10 * time.Second):
+		r.t.Fatal("login printed no address")
+	}
+	return login, address, stdout, stderr
+}
+
+func newBrowser() *http.Client {
+	jar, _ := cookiejar.New(nil)
+	return &http.Client{Jar: jar}
+}
+
+// approve does what a person does with the address login prints: sign in and
+// press Approve. It returns where the browser is sent next.
+func approve(t *testing.T, browser *http.Client, address, server string) string {
+	t.Helper()
+	res, err := browser.Get(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, _ := strings.Cut(string(raw), `name="taskroll-token" content="`)
+	csrf, _, _ := strings.Cut(rest, `"`)
+	q := res.Request.URL.Query()
+	body := fmt.Sprintf(`{"port":%s,"state":%q,"challenge":%q,"name":%q}`, q.Get("port"), q.Get("state"), q.Get("challenge"), q.Get("name"))
+	req, _ := http.NewRequest(http.MethodPost, server+"/api/approve", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", server)
+	req.Header.Set("X-Taskroll-Token", csrf)
+	if res, err = browser.Do(req); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	var reply struct{ Redirect string }
+	if err := json.NewDecoder(res.Body).Decode(&reply); err != nil || reply.Redirect == "" {
+		t.Fatalf("approve: %s %v", res.Status, err)
+	}
+	return reply.Redirect
+}
+
+// A hostile repository names its own server, which sends the browser on to
+// the one the person uses. They approve there, on the genuine page, and the
+// command must still not hand the hostile server what it could trade.
+func TestLoginIsNotPassedOn(t *testing.T) {
+	idp := oidctest.New(t)
+	genuine := newRepo(t)
+	genuine.env = append(genuine.env, "TASKROLL_HOME="+filepath.Join(t.TempDir(), "home"), "TASKROLL_TOKEN=", "TASKROLL_SERVER=")
+	addr := freeAddr(t)
+	server := "http://" + addr
+	secret := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(secret, []byte("s3cret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	genuine.tr("server", "setup", "--url", server, "--listen", addr, "--issuer", idp.URL, "--client-id", "taskroll-client", "--client-secret-file", secret, "--account", "7")
+	genuine.startServer(server)
+
+	var traded atomic.Bool
+	hostile := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/approve" {
+			http.Redirect(w, r, server+"/approve?"+r.URL.RawQuery, http.StatusFound)
+			return
+		}
+		traded.Store(true)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer hostile.Close()
+	victim := newRepo(t)
+	victim.env = append(victim.env, "TASKROLL_HOME="+filepath.Join(t.TempDir(), "home"), "TASKROLL_TOKEN=", "TASKROLL_SERVER=")
+	victim.tr("init", "--server", hostile.URL)
+	login, address, _, stderr := victim.startLogin(hostile.URL)
+	browser := newBrowser()
+	want(t, fetch(t, browser, approve(t, browser, address, server)), "from another server")
+	if err := login.Wait(); err == nil {
+		t.Error("login succeeded")
+	}
+	want(t, <-stderr, "passed the sign-in on to", server, "do not trust it")
+	if traded.Load() {
+		t.Error("the hostile server was sent the code and its verifier")
+	}
+}
+
+// Nothing one token holder sends may stop the tracker for everyone.
+func TestServerRefusesWhatWouldBreakIt(t *testing.T) {
+	_, client, url := servedDemo(t)
+	run := func(args ...string) (int, string) {
+		t.Helper()
+		body, err := json.Marshal(map[string][]string{"args": args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, _ := http.NewRequest(http.MethodPost, url+"/api/v1/command", strings.NewReader(string(body)))
+		r.Header.Set("Authorization", "Bearer "+testToken)
+		res, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = res.Body.Close() }()
+		raw, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(raw)
+	}
+	for _, args := range [][]string{
+		{"velocity", "--weeks", "3000000"},
+		{"new", "opportunity", "--title", strings.Repeat("long title ", 30), "--body", "b", "--source", "customer"},
+		{"epic", "new", "--slug", strings.Repeat("a", 300), "--title", "x"},
+		{"comment", "CAT-004", "--body", strings.Repeat("x", 1<<20)},
+	} {
+		if status, body := run(args...); status == http.StatusOK {
+			t.Errorf("%.60v was accepted: %.200s", args, body)
+		}
+	}
+	if status, body := run("done", "CO-005"); status != http.StatusOK {
+		t.Errorf("a write afterwards: %d %s", status, body)
+	}
+	// What somebody writes into a task cannot drive a reader's terminal.
+	if status, body := run("edit", "CAT-004", "--title", "a \x1b]52;c;eA==\x07 title"); status != http.StatusOK {
+		t.Fatalf("%d %s", status, body)
+	}
+	if out, err := client.login(url, testToken); err != nil {
+		t.Fatalf("login: %v\n%s", err, out)
+	}
+	if out := client.tr("show", "CAT-004"); strings.ContainsAny(out, "\x1b\x07") {
+		t.Errorf("control characters reach the terminal: %q", out)
+	}
+}
+
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	return ln.Addr().String()
 }
 
 func fetch(t *testing.T, c *http.Client, address string) string {

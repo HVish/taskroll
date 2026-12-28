@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -259,8 +260,11 @@ func TestHostedTokens(t *testing.T) {
 		t.Errorf("an empty token: %d", status)
 	}
 	// It survives a restart, and stops with its account or its revocation.
-	again := f.h.cfg
-	next, err := NewHosted(again)
+	if _, err := NewHosted(f.h.cfg); err == nil || !strings.Contains(err.Error(), "another server") {
+		t.Errorf("two servers on one directory: %v", err)
+	}
+	f.h.Close()
+	next, err := NewHosted(f.h.cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +351,7 @@ func TestHostedApproval(t *testing.T) {
 			t.Fatalf("approve: %d %s", status, body)
 		}
 		u, err := url.Parse(reply.Redirect)
-		if err != nil || u.Host != "127.0.0.1:40000" || u.Query().Get("state") != q.Get("state") {
+		if err != nil || u.Host != "127.0.0.1:40000" || u.Query().Get("state") != q.Get("state") || u.Query().Get("iss") != f.url {
 			t.Fatalf("redirect: %s", reply.Redirect)
 		}
 		return u.Query().Get("code")
@@ -418,5 +422,36 @@ func TestHostedNoAccounts(t *testing.T) {
 	f.h.cfg.Accounts = nil
 	if status, body, _ := get(t, browser(t), f.url+"/"); status != http.StatusForbidden || !strings.Contains(body, "account id <code>7</code>") {
 		t.Errorf("%d %s", status, body)
+	}
+}
+
+// Strangers asking for the sign-in while the provider hangs share one
+// attempt and one failure, instead of a queue.
+func TestDiscoveryIsShared(t *testing.T) {
+	var asked atomic.Int32
+	release := make(chan struct{})
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		<-release
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	}))
+	defer idp.Close()
+	var d discovery
+	errs := make(chan error)
+	for range 20 {
+		go func() {
+			_, err := d.get(t.Context(), idp.URL)
+			errs <- err
+		}()
+	}
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	for range 20 {
+		if err := <-errs; err == nil {
+			t.Error("a provider that is down was found")
+		}
+	}
+	if _, err := d.get(t.Context(), idp.URL); err == nil || asked.Load() != 1 {
+		t.Errorf("asked %d times (%v)", asked.Load(), err)
 	}
 }

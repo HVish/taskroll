@@ -77,7 +77,7 @@ type Server struct {
 	token string
 	host  string // the Host every request must name, e.g. 127.0.0.1:7788
 	// changed is told of every write asked for; nil on the local server.
-	changed func(actor string, args []string, err error)
+	changed func(s session, args []string, err error)
 }
 
 // session is who a request comes from, and the token its writes must carry.
@@ -98,7 +98,7 @@ func who(r *http.Request) session {
 
 func (s *Server) note(r *http.Request, err error, args ...string) {
 	if s.changed != nil {
-		s.changed(who(r).actor, args, err)
+		s.changed(who(r), args, err)
 	}
 }
 

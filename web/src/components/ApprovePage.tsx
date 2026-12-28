@@ -56,7 +56,8 @@ export function ApprovePage() {
               as <span className="font-medium text-foreground">{meta.actor}</span>
             </>
           ) : null}
-          . Approve only if you have just run <code className="font-mono text-xs">taskroll login</code> yourself.
+          . Approve only if you have just run <code className="font-mono text-xs">taskroll login</code> yourself, for{" "}
+          <span className="font-medium break-all text-foreground">{window.location.origin}</span>.
         </p>
         <div className="grid gap-1.5">
           <Label htmlFor="machine">Name of this machine</Label>

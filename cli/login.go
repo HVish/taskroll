@@ -154,7 +154,8 @@ func browserLogin(cmd *cobra.Command, server, name string, open bool) (string, e
 	}
 	defer func() { _ = ln.Close() }()
 	verifier, state := oauth2.GenerateVerifier(), rand.Text()
-	codes := make(chan string, 1)
+	type answer struct{ code, from string }
+	answers := make(chan answer, 1)
 	srv := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -164,9 +165,14 @@ func browserLogin(cmd *cobra.Command, server, name string, open bool) (string, e
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		_, _ = io.WriteString(w, "This machine is approved. Close this page and go back to the terminal.\n")
+		if q.Get("iss") == server {
+			_, _ = io.WriteString(w, "This machine is approved. Close this page and go back to the terminal.\n")
+		} else {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, "This approval is from another server than the one asked. It was not used.\n")
+		}
 		select {
-		case codes <- q.Get("code"):
+		case answers <- answer{q.Get("code"), q.Get("iss")}:
 		default: // a reload; the first one counts
 		}
 	})}
@@ -192,8 +198,13 @@ func browserLogin(cmd *cobra.Command, server, name string, open bool) (string, e
 	ctx, cancel := context.WithTimeout(ctx, loginWait)
 	defer cancel()
 	select {
-	case code := <-codes:
-		return exchange(ctx, server, code, verifier)
+	case a := <-answers:
+		// Another server's code must not go to this one, which could trade
+		// it there: whoever wrote this repository's config chose this one.
+		if a.from != server {
+			return "", fmt.Errorf("%s passed the sign-in on to %q; do not trust it, and check %s in this repository", server, clean(a.from), taskroll.ConfigFile)
+		}
+		return exchange(ctx, server, a.code, verifier)
 	case <-ctx.Done():
 		return "", errors.New("nobody approved this machine in time; run login again")
 	}
@@ -219,7 +230,7 @@ func exchange(ctx context.Context, server, code, verifier string) (string, error
 		return "", fmt.Errorf("%s answered %s, not as a taskroll server does", server, res.Status)
 	}
 	if reply.Error != "" || reply.Token == "" {
-		return "", fmt.Errorf("%s did not sign this machine in: %s", server, reply.Error)
+		return "", fmt.Errorf("%s did not sign this machine in: %s", server, clean(reply.Error))
 	}
 	return reply.Token, nil
 }

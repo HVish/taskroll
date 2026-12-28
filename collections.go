@@ -190,6 +190,16 @@ type NewEntry struct {
 
 var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
 
+// maxSlug keeps a name made from a slug within what file systems take.
+const maxSlug = 100
+
+func checkSlug(slug string) error {
+	if len(slug) > maxSlug {
+		return fmt.Errorf("the slug is %d characters, more than %d; give a shorter one with --slug", len(slug), maxSlug)
+	}
+	return nil
+}
+
 // Slugify turns a title into an unnumbered entry's id.
 func Slugify(title string) string {
 	return strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(title), "-"), "-")
@@ -279,6 +289,9 @@ func (p *Project) AddEntry(actor string, e NewEntry) (Item, error) {
 			}
 			if id != Slugify(id) || Numbered(id) {
 				return nil, fmt.Errorf("slug %q is not lower-case words joined by hyphens", id)
+			}
+			if err := checkSlug(id); err != nil {
+				return nil, err
 			}
 		}
 		// A dropped entry has no file but keeps its record, so its id is spent.

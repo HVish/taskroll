@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -52,9 +53,6 @@ type tokenStore struct {
 }
 
 func openTokens(dir string) (*tokenStore, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
 	s := &tokenStore{path: filepath.Join(dir, "tokens.json")}
 	raw, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -192,12 +190,34 @@ type auditLog struct {
 	f  *os.File
 }
 
+// auditEntry is one change. Account is the provider's id, which stays the
+// same person's when a name does not.
 type auditEntry struct {
-	At    string   `json:"at"`
-	Actor string   `json:"actor"`
-	Via   string   `json:"via"` // board or command
-	Args  []string `json:"args"`
-	Error string   `json:"error,omitempty"` // why it was refused
+	At      string   `json:"at"`
+	Account string   `json:"account"`
+	Token   string   `json:"token,omitempty"` // the access token's id
+	Actor   string   `json:"actor"`
+	Via     string   `json:"via"` // board or command
+	Args    []string `json:"args"`
+	Error   string   `json:"error,omitempty"` // why it was refused
+}
+
+// lockState makes this the only server on a state directory. A second one
+// would hold its own copy of the tokens, accept one revoked on the first and
+// write it back. The kernel drops the lock with the process.
+func lockState(dir string) (func(), error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("another server is using %s: %w", dir, err)
+	}
+	return func() { _ = f.Close() }, nil
 }
 
 func openAudit(dir string) (*auditLog, error) {
@@ -210,8 +230,8 @@ func openAudit(dir string) (*auditLog, error) {
 
 // add writes an entry. The change it describes is already made, so a failure
 // is reported in the server's own log rather than to whoever made it.
-func (l *auditLog) add(at time.Time, actor, via string, args []string, failed error) {
-	e := auditEntry{At: at.UTC().Format(time.RFC3339), Actor: actor, Via: via, Args: args}
+func (l *auditLog) add(at time.Time, e auditEntry, failed error) {
+	e.At = at.UTC().Format(time.RFC3339)
 	if failed != nil {
 		e.Error = failed.Error()
 	}

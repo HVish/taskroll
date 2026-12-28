@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 
@@ -156,9 +157,21 @@ func send(ctx context.Context, server, token string, args []string) (string, err
 	case decodeErr != nil:
 		return "", fmt.Errorf("%s answered %s, not as a taskroll server does", server, res.Status)
 	case reply.Error != "":
-		return reply.Output, errors.New(reply.Error)
+		return clean(reply.Output), errors.New(clean(reply.Error))
 	case res.StatusCode != http.StatusOK:
 		return "", fmt.Errorf("%s answered %s", server, res.Status)
 	}
-	return reply.Output, nil
+	return clean(reply.Output), nil
+}
+
+// clean drops the control characters from a server's text but for newlines
+// and tabs, so that nothing somebody wrote into a task can drive the
+// terminal it is read in.
+func clean(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, s)
 }

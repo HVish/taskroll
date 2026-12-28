@@ -21,6 +21,10 @@ import (
 // the board, approves; the browser takes a code to that port, always on
 // their own machine; and the command trades it, with the verifier, for a
 // token. The token exists only from that trade on.
+//
+// The answer names this server (RFC 9207), and the command refuses one that
+// is not from the server it asked. Without that, a hostile server could send
+// the browser on to this one and have the command hand it this one's code.
 
 // ApprovePath is the page `taskroll login` opens.
 const ApprovePath = "/approve"
@@ -92,7 +96,7 @@ func (h *Hosted) approve(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusTooManyRequests, errors.New("too many sign-ins at once; try again in a minute"))
 		return
 	}
-	back := url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.Itoa(req.Port), Path: "/", RawQuery: url.Values{"code": {code}, "state": {req.State}}.Encode()}
+	back := url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.Itoa(req.Port), Path: "/", RawQuery: url.Values{"code": {code}, "state": {req.State}, "iss": {h.cfg.URL}}.Encode()}
 	writeJSON(w, http.StatusOK, map[string]string{"redirect": back.String()})
 }
 
@@ -118,7 +122,7 @@ func (h *Hosted) exchange(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	h.audit.add(now, a.actor, "board", []string{"token create", t.Name}, nil)
+	h.changed(session{account: a.account, actor: a.actor}, []string{"token create", t.ID, t.Name}, nil)
 	writeJSON(w, http.StatusOK, ExchangeReply{Token: raw})
 }
 

@@ -176,6 +176,7 @@ func runServer(cmd *cobra.Command, s serverSettings) error {
 	if err != nil {
 		return err
 	}
+	defer srv.Close()
 	ln, err := net.Listen("tcp", s.Listen)
 	if err != nil {
 		return err

@@ -730,6 +730,10 @@ func upgradeCmd() *cobra.Command {
 	return cmd
 }
 
+// maxWeeks is twenty years: a server must not make a table of any length
+// asked for.
+const maxWeeks = 1040
+
 func (tr *tracker) velocityCmd() *cobra.Command {
 	var weeks int
 	var asJSON bool
@@ -742,8 +746,8 @@ func (tr *tracker) velocityCmd() *cobra.Command {
 			"Cycle time is creation to close, for done items that carry both stamps.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if weeks < 1 {
-				return fmt.Errorf("--weeks must be at least 1")
+			if weeks < 1 || weeks > maxWeeks {
+				return fmt.Errorf("--weeks must be from 1 to %d", maxWeeks)
 			}
 			p, err := tr.project()
 			if err != nil {
