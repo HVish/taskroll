@@ -27,8 +27,8 @@ const TYPES: Record<string, [LucideIcon, string]> = {
 export function TypeIcon({ type, className }: { type: string; className?: string }) {
   const [Icon, color] = TYPES[type] ?? [Lightbulb, "bg-amber-600"];
   return (
-    <span role="img" aria-label={type} title={type} className={cn("grid size-4 shrink-0 place-items-center rounded-md text-white", color, className)}>
-      <Icon strokeWidth={3} className="size-2.5" />
+    <span role="img" aria-label={type} title={type} className={cn("grid size-4.5 shrink-0 place-items-center rounded-lg text-white", color, className)}>
+      <Icon strokeWidth={3} className="size-3!" />
     </span>
   );
 }

@@ -1,5 +1,6 @@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { Row } from "@/lib/api";
+import { openFrom } from "@/lib/route";
 import { cn } from "@/lib/utils";
 import { EpicTag } from "@/lib/epics";
 import { ItemState, LabelTags, SizeBadge } from "./ItemBadges";
@@ -31,7 +32,7 @@ export function ItemTable({ rows, onOpen }: { rows: Row[]; onOpen: (id: string) 
               key={row.id}
               tabIndex={0}
               className="cursor-pointer border-border/60 outline-none hover:bg-accent/50 focus-visible:bg-accent"
-              onClick={() => onOpen(row.id)}
+              onClick={(e) => openFrom(e, row.id, onOpen)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") onOpen(row.id);
               }}

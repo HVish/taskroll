@@ -125,11 +125,11 @@ taskroll serve             # prints http://127.0.0.1:PORT/?token=...; open that 
 ```
 
 - **Board, List and Epics**, as tabs. Drag a card to change its status; the Done column shows the last 14 days unless you ask for all. Epics shows how far each one is and opens to its tasks. The sidebar goes straight to one epic.
-- **An item** opens in a panel over the view, and has a page of its own at `/items/PAY-002`. Click its title, description, size, epic, labels or dependencies to change them. If somebody changed the same field while you were editing, nothing is overwritten: you see their version beside yours and choose.
+- **An item** opens in a dialog, in a panel beside the view, or on a page of its own at `/items/PAY-002`; the button at its top right changes which, and `⌘` or `Ctrl` and a click opens a new tab. Drag the dividers to resize the sidebar, the panel and the details. Click its title, description, size, epic, labels or dependencies to change them. If somebody changed the same field while you were editing, nothing is overwritten: you see their version beside yours and choose.
 - **Finding things.** `⌘K` or `Ctrl-K` searches ids and titles. The filters are in the page's address, so a filtered view can be linked, and survives a reload and Back.
 - **Markdown** in descriptions, comments and epic intros is rendered, GitHub-flavoured, with a preview while you write. HTML in it is shown as text, links go only to the web, a mail address or the same page, and an image is a link rather than loaded, so a task cannot tell its author who reads it.
 
-The panel's copy-link button gives you the item's permanent link (see [Linking to items](#linking-to-items)). Opening the local server without its session shows a page that says how to start one. The UI writes through the same rules and lock as the commands, so the generated files stay current, and it follows your system's light or dark setting.
+An item's copy-link button gives you the item's permanent link (see [Linking to items](#linking-to-items)). Opening the local server without its session shows a page that says how to start one. The UI writes through the same rules and lock as the commands, so the generated files stay current, and it follows your system's light or dark setting unless you choose one in the account menu.
 
 It is for one person on their own machine: it listens on 127.0.0.1 only, needs the per-session token in the printed URL, refuses other hosts and origins, and runs under a strict Content-Security-Policy with no inline script (the one inline style its components need is admitted by a per-page nonce).
 

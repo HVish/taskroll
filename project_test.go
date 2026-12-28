@@ -66,6 +66,11 @@ func TestProjectDrivenBySettings(t *testing.T) {
 		t.Fatalf("got:\n%q\nwant:\n%q", raw, want)
 	}
 
+	described, err := p.AddTask("ana", NewTask{Epic: id, Series: "G", Title: "Terms", Description: "\nWhy.\n\n**Done when** it is.\n"})
+	if err != nil || described.Description != "Why.\n\n**Done when** it is." {
+		t.Fatalf("%+v %v", described, err)
+	}
+
 	for name, bad := range map[string]NewTask{
 		"size not in the settings":  {Epic: id, Series: "G", Title: "x", Size: "M"},
 		"field against its pattern": {Epic: id, Series: "G", Title: "x", Fields: map[string]string{"quarter": "Q9"}},

@@ -6,6 +6,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { api, type Meta, type Row } from "@/lib/api";
+import { EpicIcon } from "@/lib/epics";
+import { MarkdownEditor } from "./MarkdownEditor";
 
 interface Props {
   open: boolean;
@@ -22,6 +24,7 @@ export function NewTaskDialog({ open, meta, defaultEpic, onOpenChange, onCreated
   const [epic, setEpic] = useState("");
   const [series, setSeries] = useState("");
   const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
   const [size, setSize] = useState(NONE);
   const [depends, setDepends] = useState("");
   const [fields, setFields] = useState<Record<string, string>>({});
@@ -40,6 +43,7 @@ export function NewTaskDialog({ open, meta, defaultEpic, onOpenChange, onCreated
     if (!open) return;
     pickEpic(defaultEpic || epics[0]?.id || "");
     setTitle("");
+    setDescription("");
     setSize(NONE);
     setDepends("");
     setFields({});
@@ -58,8 +62,12 @@ export function NewTaskDialog({ open, meta, defaultEpic, onOpenChange, onCreated
         epic,
         series: series.trim(),
         title: title.trim(),
+        description: description.trim() || undefined,
         size: size === NONE ? undefined : size,
-        depends: depends.split(",").map((s) => s.trim()).filter(Boolean),
+        depends: depends
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
         fields: Object.fromEntries(Object.entries(fields).filter(([, v]) => v.trim())),
         labels: markers,
         blocker,
@@ -75,11 +83,17 @@ export function NewTaskDialog({ open, meta, defaultEpic, onOpenChange, onCreated
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
-        <form onSubmit={submit} className="flex flex-col gap-4">
+      <DialogContent
+        className="max-h-[92dvh] overflow-y-auto sm:max-w-2xl"
+        // A click outside does not throw away what has been typed.
+        onInteractOutside={(e) => {
+          if (title.trim() || description.trim()) e.preventDefault();
+        }}
+      >
+        <form onSubmit={submit} className="flex min-w-0 flex-col gap-5">
           <DialogHeader>
-            <DialogTitle>New task</DialogTitle>
-            <DialogDescription>Added to the epic's records and its generated markdown.</DialogDescription>
+            <DialogTitle>Create task</DialogTitle>
+            <DialogDescription>It gets the next free number after its ID prefix.</DialogDescription>
           </DialogHeader>
           {epics.length === 0 ? (
             <p className="text-sm text-muted-foreground">
@@ -87,8 +101,8 @@ export function NewTaskDialog({ open, meta, defaultEpic, onOpenChange, onCreated
             </p>
           ) : (
             <>
-              <div className="grid grid-cols-[1fr_8rem] gap-3">
-                <div className="flex flex-col gap-1.5">
+              <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_8rem]">
+                <div className="flex min-w-0 flex-col gap-1.5">
                   <Label htmlFor="t-epic">Epic</Label>
                   <Select value={epic} onValueChange={pickEpic}>
                     <SelectTrigger id="t-epic" className="w-full">
@@ -97,23 +111,28 @@ export function NewTaskDialog({ open, meta, defaultEpic, onOpenChange, onCreated
                     <SelectContent>
                       {epics.map((e) => (
                         <SelectItem key={e.id} value={e.id}>
-                          {e.title} <span className="text-muted-foreground">({e.id})</span>
+                          <EpicIcon id={e.id} /> <span className="truncate">{e.title}</span>
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
                 </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="t-series">Series</Label>
+                <div className="flex min-w-0 flex-col gap-1.5">
+                  <Label htmlFor="t-series">ID prefix</Label>
                   <Input id="t-series" required pattern="[A-Za-z]+" autoComplete="off" placeholder="PAY" value={series} onChange={(e) => setSeries(e.target.value)} />
                 </div>
               </div>
-              <div className="flex flex-col gap-1.5">
+              <div className="flex min-w-0 flex-col gap-1.5">
                 <Label htmlFor="t-title">Title</Label>
                 <Input id="t-title" required autoFocus autoComplete="off" value={title} onChange={(e) => setTitle(e.target.value)} />
               </div>
-              <div className="grid grid-cols-[8rem_1fr] gap-3">
-                <div className="flex flex-col gap-1.5">
+              <div className="flex min-w-0 flex-col gap-1.5">
+                <Label>Description</Label>
+                {/* The key empties it, and takes it back to writing, each time it opens. */}
+                <MarkdownEditor key={String(open)} label="Description (markdown)" rows={6} dirty={description.trim() !== ""} value={description} onChange={setDescription} />
+              </div>
+              <div className="grid gap-3 sm:grid-cols-[8rem_minmax(0,1fr)]">
+                <div className="flex min-w-0 flex-col gap-1.5">
                   <Label htmlFor="t-size">Size</Label>
                   <Select value={size} onValueChange={setSize}>
                     <SelectTrigger id="t-size" className="w-full">
@@ -129,7 +148,7 @@ export function NewTaskDialog({ open, meta, defaultEpic, onOpenChange, onCreated
                     </SelectContent>
                   </Select>
                 </div>
-                <div className="flex flex-col gap-1.5">
+                <div className="flex min-w-0 flex-col gap-1.5">
                   <Label htmlFor="t-depends">Depends on</Label>
                   <Input id="t-depends" autoComplete="off" placeholder="PAY-001, a human decision" value={depends} onChange={(e) => setDepends(e.target.value)} />
                 </div>
@@ -176,7 +195,7 @@ export function NewTaskDialog({ open, meta, defaultEpic, onOpenChange, onCreated
               Cancel
             </Button>
             <Button type="submit" disabled={busy || epics.length === 0}>
-              Add task
+              Create
             </Button>
           </DialogFooter>
         </form>

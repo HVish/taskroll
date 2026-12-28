@@ -22,8 +22,8 @@ export const useEpicTitle = () => {
 
 export function EpicIcon({ id, className }: { id: string; className?: string }) {
   return (
-    <span aria-hidden data-hue={epicHue(id)} className={cn("grid size-4 shrink-0 place-items-center rounded-md bg-(--epic) text-white", className)}>
-      <Zap className="size-2.5 fill-current" />
+    <span aria-hidden data-hue={epicHue(id)} className={cn("grid size-4.5 shrink-0 place-items-center rounded-lg bg-(--epic) text-white", className)}>
+      <Zap className="size-3! fill-current" />
     </span>
   );
 }

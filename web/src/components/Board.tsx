@@ -3,6 +3,7 @@ import { Check, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { Row, Status } from "@/lib/api";
 import { EpicTag } from "@/lib/epics";
+import { openFrom } from "@/lib/route";
 import { BOARD_STATUSES, RECENT_DONE_DAYS, STATUS_NAMES } from "@/lib/status";
 import { ItemState, LabelTags, SizeBadge } from "./ItemBadges";
 import { TypeIcon } from "./StatusIcon";
@@ -22,7 +23,7 @@ export function Board({ rows, only, showDone, hiddenDone, onShowAllDone, onOpen,
   const [over, setOver] = useState<Status | null>(null);
   const statuses = only ? [only] : BOARD_STATUSES;
   return (
-    <div className="grid min-h-0 flex-1 auto-cols-[minmax(17rem,1fr)] grid-flow-col gap-3 overflow-x-auto pb-2">
+    <div className="grid min-h-0 flex-1 auto-cols-[minmax(14.5rem,1fr)] grid-flow-col gap-3 overflow-x-auto pb-2">
       {statuses.map((status) => {
         const items = rows.filter((r) => r.status === status);
         return (
@@ -57,7 +58,7 @@ export function Board({ rows, only, showDone, hiddenDone, onShowAllDone, onOpen,
                   tabIndex={0}
                   draggable
                   onDragStart={(e) => e.dataTransfer.setData("text/plain", row.id)}
-                  onClick={() => onOpen(row.id)}
+                  onClick={(e) => openFrom(e, row.id, onOpen)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();

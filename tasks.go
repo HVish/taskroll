@@ -22,6 +22,8 @@ type NewTask struct {
 	Labels  []string          `json:"labels,omitempty"`
 	Bug     bool              `json:"bug,omitempty"`
 	Blocker bool              `json:"blocker,omitempty"`
+
+	Description string `json:"description,omitempty"` // markdown
 }
 
 var endsClosed = regexp.MustCompile(`[.?!)\x60]$`)
@@ -189,6 +191,7 @@ func (p *Project) taskItem(t NewTask) Item {
 	it := Item{
 		ID: t.ID, Type: TypeTask, Status: StatusTodo, Title: title,
 		Size: t.Size, Blocker: t.Blocker, Depends: t.Depends, Closes: t.Closes,
+		Description: strings.TrimSpace(t.Description),
 	}
 	if t.Bug {
 		it.Type = TypeBug

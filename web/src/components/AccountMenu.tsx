@@ -1,20 +1,37 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Copy, KeyRound, LogOut, Trash2 } from "lucide-react";
+import { Copy, KeyRound, LogOut, Monitor, Moon, Sun, Trash2, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { api, type AccessToken } from "@/lib/api";
 import { SIGNED_OUT_PATH } from "@/lib/route";
+import { THEMES, setTheme, storedTheme, type Theme } from "@/lib/theme";
 import { Avatar } from "./Avatar";
 
 const day = (s?: string) => (s ? new Date(s).toLocaleDateString(undefined, { dateStyle: "medium" }) : "never");
 
-// AccountMenu is what a hosted server adds to the board: the access tokens
-// the command line signs in with, and signing out.
-export function AccountMenu({ actor, onError }: { actor: string; onError: (msg: string) => void }) {
+const THEME_NAMES: Record<Theme, [string, LucideIcon]> = {
+  light: ["Light", Sun],
+  dark: ["Dark", Moon],
+  system: ["Match system", Monitor],
+};
+
+// AccountMenu holds the theme and, on a hosted server, the access tokens the
+// command line signs in with, and signing out.
+export function AccountMenu({ actor, hosted, onError }: { actor: string; hosted: boolean; onError: (msg: string) => void }) {
   const [open, setOpen] = useState(false);
+  const [theme, choose] = useState(storedTheme);
 
   const signOut = async () => {
     try {
@@ -36,12 +53,34 @@ export function AccountMenu({ actor, onError }: { actor: string; onError: (msg: 
         <DropdownMenuContent align="end" className="min-w-52">
           <DropdownMenuLabel className="truncate">{actor}</DropdownMenuLabel>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => setOpen(true)}>
-            <KeyRound /> Access tokens
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => void signOut()}>
-            <LogOut /> Sign out
-          </DropdownMenuItem>
+          <DropdownMenuLabel className="text-xs text-muted-foreground">Theme</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={theme}
+            onValueChange={(v) => {
+              choose(v as Theme);
+              setTheme(v as Theme);
+            }}
+          >
+            {THEMES.map((t) => {
+              const [name, Icon] = THEME_NAMES[t];
+              return (
+                <DropdownMenuRadioItem key={t} value={t} onSelect={(e) => e.preventDefault()}>
+                  <Icon /> {name}
+                </DropdownMenuRadioItem>
+              );
+            })}
+          </DropdownMenuRadioGroup>
+          {hosted && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => setOpen(true)}>
+                <KeyRound /> Access tokens
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void signOut()}>
+                <LogOut /> Sign out
+              </DropdownMenuItem>
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
       <Dialog open={open} onOpenChange={setOpen}>
@@ -60,7 +99,10 @@ function Tokens({ onError }: { onError: (msg: string) => void }) {
   const [error, setError] = useState("");
 
   const load = useCallback(() => {
-    api.tokens().then(setTokens).catch((e: Error) => onError(e.message));
+    api
+      .tokens()
+      .then(setTokens)
+      .catch((e: Error) => onError(e.message));
   }, [onError]);
   useEffect(load, [load]);
 
@@ -107,8 +149,8 @@ function Tokens({ onError }: { onError: (msg: string) => void }) {
       <DialogHeader>
         <DialogTitle>Access tokens</DialogTitle>
         <DialogDescription>
-          Each machine or agent has a token, whose name is recorded with every change it makes. <code className="font-mono text-xs">taskroll login</code>{" "}
-          makes its own; create one here for a machine without a browser.
+          Each machine or agent has a token, whose name is recorded with every change it makes. <code className="font-mono text-xs">taskroll login</code> makes its own; create one here for a machine
+          without a browser.
         </DialogDescription>
       </DialogHeader>
       <form onSubmit={(e) => void create(e)} className="flex items-end gap-2">

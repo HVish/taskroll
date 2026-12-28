@@ -3,7 +3,6 @@ import { Button } from "@/components/ui/button";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import type { Meta } from "@/lib/api";
 import { AccountMenu } from "./AccountMenu";
-import { Avatar } from "./Avatar";
 
 const APPLE = /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -25,7 +24,7 @@ export function TopBar({ meta, onSearch, onCreate, onError }: { meta: Meta | nul
           <Plus data-icon="inline-start" /> Create
         </Button>
       </div>
-      <div className="grid justify-items-end sm:w-28">{meta && (meta.hosted ? <AccountMenu actor={meta.actor} onError={onError} /> : <Avatar name={meta.actor} />)}</div>
+      <div className="grid justify-items-end sm:w-28">{meta && <AccountMenu actor={meta.actor} hosted={meta.hosted ?? false} onError={onError} />}</div>
     </header>
   );
 }

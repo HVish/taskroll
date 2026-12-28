@@ -78,6 +78,7 @@ export interface NewTask {
   epic: string;
   series?: string;
   title: string;
+  description?: string;
   size?: string;
   depends?: string[];
   fields?: Record<string, string>;

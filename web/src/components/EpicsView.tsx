@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, type Epic, type Row } from "@/lib/api";
 import { EpicIcon } from "@/lib/epics";
-import { NO_FILTERS, hrefOf, type Go, type Route } from "@/lib/route";
+import { NO_FILTERS, hrefOf, openFrom, type Go, type Route } from "@/lib/route";
 import { cn } from "@/lib/utils";
 import { ItemState, SizeBadge } from "./ItemBadges";
 import { Markdown } from "./Markdown";
@@ -82,7 +82,7 @@ function EpicRow({ epic: e, items, open, onToggle, onOpen, go }: { epic: Epic; i
                 <li key={row.id} className="border-t border-border/60 first:border-t-0">
                   <button
                     type="button"
-                    onClick={() => onOpen(row.id)}
+                    onClick={(e) => openFrom(e, row.id, onOpen)}
                     className={cn(
                       GRID,
                       "min-h-9 w-full py-1.5 text-left text-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset max-sm:grid-cols-[minmax(0,1fr)_auto]",

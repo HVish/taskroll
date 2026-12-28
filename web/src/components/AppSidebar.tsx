@@ -3,9 +3,11 @@ import { Sidebar, SidebarContent, SidebarGroup, SidebarGroupContent, SidebarGrou
 import type { Meta } from "@/lib/api";
 import { EpicIcon } from "@/lib/epics";
 import { NO_FILTERS, hrefOf, type Go, type Route } from "@/lib/route";
+import type { Width } from "@/lib/prefs";
 import { ProjectIcon } from "./ProjectHeader";
+import { ResizeHandle } from "./ResizeHandle";
 
-export function AppSidebar({ meta, route, go }: { meta: Meta | null; route: Route; go: Go }) {
+export function AppSidebar({ meta, route, go, width }: { meta: Meta | null; route: Route; go: Go; width: Width }) {
   const { setOpenMobile } = useSidebar();
   const link = (next: Route) => ({
     href: hrefOf(next),
@@ -28,7 +30,7 @@ export function AppSidebar({ meta, route, go }: { meta: Meta | null; route: Rout
               <SidebarMenuItem>
                 <SidebarMenuButton asChild isActive={!route.filters.epic}>
                   <a {...link({ view: "board", item: null, filters: NO_FILTERS })}>
-                    <ProjectIcon name={name} className="size-5 text-[0.625rem]" />
+                    <ProjectIcon name={name} className="size-5.5 text-xs" />
                     <span>{name}</span>
                   </a>
                 </SidebarMenuButton>
@@ -50,7 +52,7 @@ export function AppSidebar({ meta, route, go }: { meta: Meta | null; route: Rout
                       <SidebarMenuItem key={e.id}>
                         <SidebarMenuButton asChild isActive={here}>
                           <a {...link(next)} title={e.title} aria-current={here ? "true" : undefined}>
-                            <EpicIcon id={e.id} className="mx-0.5" />
+                            <EpicIcon id={e.id} className="size-5" />
                             <span className="min-w-0 flex-1 truncate">{e.title}</span>
                             <span className="text-xs text-muted-foreground tabular-nums" aria-label={`${e.open} open`}>
                               {e.open}
@@ -66,6 +68,7 @@ export function AppSidebar({ meta, route, go }: { meta: Meta | null; route: Rout
           </SidebarGroup>
         )}
       </SidebarContent>
+      <ResizeHandle label="Sidebar width" width={width} side="right" className="max-md:hidden" />
     </Sidebar>
   );
 }

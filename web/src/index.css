@@ -127,7 +127,14 @@
     }
   html {
     @apply font-sans;
+    font-size: 112.5%; /* every size here is in rem, so this scales them all */
     }
+  /* While a divider is dragged: its cursor everywhere, and no easing. */
+  html[data-resizing] * {
+    cursor: col-resize !important;
+    user-select: none;
+    transition: none !important;
+  }
 }
 
 /* Rendered markdown (components/Markdown.tsx). */

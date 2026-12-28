@@ -1,32 +1,36 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, type Meta, type Row, type Status } from "@/lib/api";
 import { EpicTitles } from "@/lib/epics";
-import { useRoute } from "@/lib/route";
+import { useChoice, useWidth } from "@/lib/prefs";
+import { useRoute, type Go, type View } from "@/lib/route";
 import { STATUS_NAMES, recentlyDone } from "@/lib/status";
 import { cn } from "@/lib/utils";
 import { AppSidebar } from "@/components/AppSidebar";
 import { Board } from "@/components/Board";
 import { EpicsView } from "@/components/EpicsView";
 import { FilterBar } from "@/components/FilterBar";
-import { ItemPage, ItemSheet } from "@/components/ItemSheet";
+import { FRAMES, ItemDialog, ItemPage, ItemPanel, type Frame } from "@/components/ItemFrames";
 import { ItemTable } from "@/components/ItemTable";
 import { NewTaskDialog } from "@/components/NewTaskDialog";
 import { ProjectHeader } from "@/components/ProjectHeader";
 import { SearchDialog } from "@/components/SearchDialog";
 import { TopBar } from "@/components/TopBar";
 
-// Whether the sidebar is folded is a per-viewer convenience; storage can be
-// missing or throw.
-const SIDEBAR = "taskroll.sidebar";
-function storedSidebar(): boolean {
-  try {
-    return localStorage.getItem(SIDEBAR) !== "closed";
-  } catch {
-    return true;
-  }
-}
+// Beside the view there is room for a panel; below this there is not.
+const WIDE = window.matchMedia("(min-width: 1024px)");
+const useWide = () =>
+  useSyncExternalStore(
+    (changed) => {
+      WIDE.addEventListener("change", changed);
+      return () => WIDE.removeEventListener("change", changed);
+    },
+    () => WIDE.matches,
+  );
+
+// Text that is not saved yet, in the item on show.
+const unsaved = () => document.querySelector("[data-item] [data-dirty]") !== null;
 
 export function App() {
   const [meta, setMeta] = useState<Meta | null>(null);
@@ -34,10 +38,16 @@ export function App() {
   const [version, setVersion] = useState(0);
   const [creating, setCreating] = useState(false);
   const [toast, setToast] = useState<{ msg: string; error: boolean } | null>(null);
-  const [route, go] = useRoute();
+  const [route, navigate] = useRoute();
   const { view, item: itemId, filters } = route;
   const [searching, setSearching] = useState(false);
-  const [sidebar, setSidebar] = useState(storedSidebar);
+  const [sidebar, setSidebar] = useChoice("sidebar", ["open", "closed"], "open");
+  const sidebarWidth = useWidth("sidebar-width", 288, 200, 480);
+  const panelWidth = useWidth("panel-width", 620, 380, 1200);
+  const [frame, setFrame] = useChoice("item-frame", FRAMES, "dialog");
+  const wide = useWide();
+  const lastView = useRef<View>("board"); // where a full page goes back to
+  if (view !== "item") lastView.current = view;
   const toastTimer = useRef<number | undefined>(undefined);
 
   const say = useCallback((msg: string, error = false) => {
@@ -47,6 +57,31 @@ export function App() {
   }, []);
 
   const onError = useCallback((msg: string) => say(msg, true), [say]);
+
+  // Leaving an item would drop what is being written in it, so that waits.
+  const go = useCallback<Go>(
+    (next, replace) => {
+      if ((("item" in next && next.item !== itemId) || ("view" in next && next.view !== view)) && unsaved()) {
+        say("Save or cancel what you are writing first", true);
+        return;
+      }
+      navigate(next, replace);
+    },
+    [navigate, say, itemId, view],
+  );
+  useEffect(() => {
+    const onLeave = (e: BeforeUnloadEvent) => unsaved() && e.preventDefault();
+    window.addEventListener("beforeunload", onLeave);
+    return () => window.removeEventListener("beforeunload", onLeave);
+  }, []);
+
+  const changeFrame = (next: Frame) => {
+    if (unsaved()) return say("Save or cancel what you are writing first", true);
+    if (next === "page") return go({ view: "item" });
+    setFrame(next);
+    if (view === "item") go({ view: lastView.current });
+  };
+
   const reload = useCallback(() => setVersion((v) => v + 1), []);
 
   useEffect(() => {
@@ -98,17 +133,8 @@ export function App() {
     return () => window.clearInterval(t);
   }, [creating, reload]);
 
-  const foldSidebar = (open: boolean) => {
-    setSidebar(open);
-    try {
-      localStorage.setItem(SIDEBAR, open ? "open" : "closed");
-    } catch {
-      /* storage unavailable: the choice lasts this visit only */
-    }
-  };
-
-  // An item opens in the panel over the current view; from an item's own
-  // page, on the other item's page.
+  // An item opens over or beside the current view; from an item's own page,
+  // on the other item's page.
   const openItem = useCallback((id: string) => go({ item: id }), [go]);
 
   const boardRows =
@@ -134,14 +160,22 @@ export function App() {
       reload();
     },
     onError,
+    wide,
+    onFrame: changeFrame,
   };
+  const beside = wide && frame === "panel";
 
   return (
     <EpicTitles epics={meta?.epics}>
-      <SidebarProvider open={sidebar} onOpenChange={foldSidebar} className="h-dvh min-h-0 flex-col">
+      <SidebarProvider
+        open={sidebar === "open"}
+        onOpenChange={(o) => setSidebar(o ? "open" : "closed")}
+        style={{ "--sidebar-width": `${sidebarWidth.px}px` } as CSSProperties}
+        className="h-dvh min-h-0 flex-col"
+      >
         <TopBar meta={meta} onSearch={() => setSearching(true)} onCreate={() => setCreating(true)} onError={onError} />
         <div className="flex min-h-0 flex-1">
-          <AppSidebar meta={meta} route={route} go={go} />
+          <AppSidebar meta={meta} route={route} go={go} width={sidebarWidth} />
           <SidebarInset className="min-h-0 min-w-0">
             {view !== "item" && <ProjectHeader name={meta?.name || "taskroll"} route={route} go={go} />}
 
@@ -179,6 +213,7 @@ export function App() {
               </div>
             )}
           </SidebarInset>
+          {view !== "item" && itemId && beside && <ItemPanel {...itemProps} id={itemId} width={panelWidth} onClose={() => go({ item: null })} />}
         </div>
 
         {meta && (
@@ -198,7 +233,7 @@ export function App() {
 
         <SearchDialog open={searching} onOpenChange={setSearching} onOpen={openItem} onError={onError} />
 
-        <ItemSheet {...itemProps} id={view === "item" ? null : itemId} onOpenPage={() => go({ view: "item" })} onClose={() => go({ item: null })} />
+        <ItemDialog {...itemProps} id={view === "item" || beside ? null : itemId} onClose={() => go({ item: null })} />
 
         <div aria-live="polite" role="status" className="pointer-events-none fixed right-4 bottom-4 z-[60] flex justify-end">
           {toast && (

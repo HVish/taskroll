@@ -4,6 +4,7 @@ import { setNonce } from "get-nonce";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ApprovePage } from "@/components/ApprovePage";
 import { APPROVE_PATH } from "@/lib/route";
+import { applyTheme } from "@/lib/theme";
 import { App } from "./App";
 import "./index.css";
 
@@ -12,10 +13,7 @@ import "./index.css";
 const nonce = document.querySelector<HTMLMetaElement>('meta[name="taskroll-nonce"]')?.content;
 if (nonce && !nonce.startsWith("{{")) setNonce(nonce);
 
-const dark = window.matchMedia("(prefers-color-scheme: dark)");
-const applyTheme = () => document.documentElement.classList.toggle("dark", dark.matches);
 applyTheme();
-dark.addEventListener("change", applyTheme);
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

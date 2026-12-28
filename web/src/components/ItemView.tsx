@@ -1,11 +1,12 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { ChevronDown, ExternalLink, Link2, Maximize2 } from "lucide-react";
+import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { ChevronDown, ExternalLink, Link2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ApiError, api, type Meta, type Row, type Status } from "@/lib/api";
 import { EpicIcon, useEpicTitle } from "@/lib/epics";
+import { useWidth } from "@/lib/prefs";
 import { itemPath } from "@/lib/route";
 import { STATUS_NAMES } from "@/lib/status";
 import { DependsField, DescriptionField, EpicField, ItemIds, LabelsField, Reference, SizeField, TitleField } from "./fields";
@@ -13,6 +14,7 @@ import { ItemState } from "./ItemBadges";
 import { Markdown } from "./Markdown";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { Avatar } from "./Avatar";
+import { ResizeHandle } from "./ResizeHandle";
 import { StatusLozenge, TypeIcon } from "./StatusIcon";
 
 export interface ItemProps {
@@ -20,7 +22,7 @@ export interface ItemProps {
   meta: Meta | null;
   version: number; // bumps after any write or poll, so an open item reloads
   onOpen: (id: string) => void;
-  onOpenPage?: () => void; // from the panel to the item's own page
+  controls: ReactNode; // at the top right: how it is shown, and closing it
   onChanged: (msg: string) => void;
   onError: (msg: string) => void;
 }
@@ -39,8 +41,8 @@ function stamp(at?: string, by?: string) {
   return [when, by && "by " + by].filter(Boolean).join(" ");
 }
 
-// ItemView loads one item and shows it, in the panel and on its own page.
-// heading wraps the title, which the panel needs as its dialog's title.
+// ItemView loads one item and shows it, whatever frame it is in.
+// heading wraps the title, which a dialog needs as its own.
 export function ItemView({ heading, ...props }: ItemProps & { heading: (title: ReactNode) => ReactNode }) {
   const { id, version } = props;
   const [row, setRow] = useState<Row | null>(null);
@@ -60,7 +62,8 @@ export function ItemView({ heading, ...props }: ItemProps & { heading: (title: R
 
   if (!row || row.id.toLowerCase() !== id.toLowerCase()) {
     return (
-      <div className="p-4">
+      <div className="p-5">
+        <div className="flex justify-end">{props.controls}</div>
         {heading(id)}
         <p className="mt-2 text-sm text-muted-foreground">{missing || "Loading"}</p>
       </div>
@@ -69,7 +72,7 @@ export function ItemView({ heading, ...props }: ItemProps & { heading: (title: R
   return <Loaded key={row.id} {...props} row={row} setRow={setRow} heading={heading} />;
 }
 
-function Loaded({ row, setRow, meta, heading, onOpen, onOpenPage, onChanged, onError }: ItemProps & { row: Row; setRow: (r: Row) => void; heading: (title: ReactNode) => ReactNode }) {
+function Loaded({ row, setRow, meta, heading, controls, onOpen, onChanged, onError }: ItemProps & { row: Row; setRow: (r: Row) => void; heading: (title: ReactNode) => ReactNode }) {
   const onRow = (r: Row, saved: boolean) => {
     setRow(r);
     if (saved) onChanged(`Saved ${r.id}`);
@@ -87,117 +90,105 @@ function Loaded({ row, setRow, meta, heading, onOpen, onOpenPage, onChanged, onE
   };
 
   const epicTitle = useEpicTitle();
+  const details = useWidth("details", 340, 260, 560);
   const labels = Object.fromEntries((meta?.fields ?? []).map((f) => [f.key, f.label]));
 
   return (
-    <div className="@container">
-      <header className="grid gap-2 px-5 pt-5 pb-3 sm:px-7">
-        <div className="flex min-w-0 items-center gap-1.5 pr-8 text-sm text-muted-foreground">
-          {row.epic && (
-            <>
-              <EpicIcon id={row.epic} />
-              <span className="truncate">{epicTitle(row.epic)}</span>
-              <span aria-hidden>/</span>
-            </>
-          )}
-          <TypeIcon type={row.type} />
-          <span className="mr-1 shrink-0">{row.id}</span>
-          <Button variant="ghost" size="icon-xs" onClick={() => void copyLink()} aria-label="Copy link to this item" title="Copy link">
-            <Link2 />
+    // The first line stays while the rest scrolls, so closing is in reach.
+    <div data-item className="@container flex min-h-0 flex-1 flex-col">
+      <div className="flex min-w-0 shrink-0 items-center gap-1.5 px-5 pt-4 pb-2 text-sm sm:px-7 text-muted-foreground">
+        {row.epic && (
+          <>
+            <EpicIcon id={row.epic} />
+            <span className="truncate">{epicTitle(row.epic)}</span>
+            <span aria-hidden>/</span>
+          </>
+        )}
+        <TypeIcon type={row.type} />
+        <span className="mr-1 shrink-0">{row.id}</span>
+        <Button variant="ghost" size="icon-xs" onClick={() => void copyLink()} aria-label="Copy link to this item" title="Copy link">
+          <Link2 />
+        </Button>
+        {row.url && !row.url.startsWith(window.location.origin + "/") && (
+          <Button variant="ghost" size="icon-xs" asChild>
+            <a href={row.url} target="_blank" rel="noopener noreferrer" aria-label="Open in the repository" title="Open in the repository">
+              <ExternalLink />
+            </a>
           </Button>
-          {row.url && !row.url.startsWith(window.location.origin + "/") && (
-            <Button variant="ghost" size="icon-xs" asChild>
-              <a href={row.url} target="_blank" rel="noopener noreferrer" aria-label="Open in the repository" title="Open in the repository">
-                <ExternalLink />
-              </a>
-            </Button>
-          )}
-          {onOpenPage && (
-            <Button variant="ghost" size="icon-xs" asChild>
-              <a
-                href={itemPath(row.id)}
-                aria-label="Open as a page"
-                title="Open as a page"
-                onClick={(e) => {
-                  if (e.metaKey || e.ctrlKey || e.shiftKey) return;
-                  e.preventDefault();
-                  onOpenPage();
-                }}
-              >
-                <Maximize2 />
-              </a>
-            </Button>
-          )}
-        </div>
-        {heading(<TitleField row={row} onRow={onRow} />)}
-      </header>
+        )}
+        <span className="-my-1 -mr-2 ml-auto flex shrink-0 items-center">{controls}</span>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <header className="px-5 pb-3 sm:px-7">{heading(<TitleField row={row} onRow={onRow} />)}</header>
 
-      <div className="grid grid-cols-1 gap-7 px-5 pt-2 pb-8 sm:px-7 @2xl:grid-cols-[minmax(0,1fr)_19rem]">
-        <aside aria-label="Details" className="grid content-start gap-3 self-start text-sm @2xl:order-last">
-          <StatusField row={row} statuses={meta?.statuses ?? []} setRow={setRow} onChanged={onChanged} onError={onError} />
-          <div className="rounded-2xl border">
-            <h3 className="border-b px-4 py-2.5 font-semibold">Details</h3>
-            <dl className="px-4 py-3 grid grid-cols-[5.5rem_minmax(0,1fr)] items-start gap-x-3 gap-y-0.5">
-              <Field label="Type">{row.type}</Field>
-              {meta && (
-                <Field label="Size">
-                  <SizeField row={row} meta={meta} onRow={onRow} />
+        <div style={{ "--details": `${details.px}px` } as CSSProperties} className="grid grid-cols-1 gap-7 px-5 pt-2 pb-8 sm:px-7 @2xl:grid-cols-[minmax(0,1fr)_min(var(--details),50%)] @2xl:gap-10">
+          <aside aria-label="Details" className="relative grid content-start gap-3 text-sm @2xl:order-last">
+            <ResizeHandle label="Details width" width={details} side="left" className="-left-6.5 hidden @2xl:flex" />
+            <StatusField row={row} statuses={meta?.statuses ?? []} setRow={setRow} onChanged={onChanged} onError={onError} />
+            <div className="rounded-2xl border">
+              <h3 className="border-b px-4 py-2.5 font-semibold">Details</h3>
+              <dl className="px-4 py-3 grid grid-cols-[5.5rem_minmax(0,1fr)] items-start gap-x-3 gap-y-0.5">
+                <Field label="Type">{row.type}</Field>
+                {meta && (
+                  <Field label="Size">
+                    <SizeField row={row} meta={meta} onRow={onRow} />
+                  </Field>
+                )}
+                {meta && row.epic && (
+                  <Field label="Epic">
+                    <EpicField row={row} meta={meta} onRow={onRow} />
+                  </Field>
+                )}
+                {meta && (
+                  <Field label="Labels">
+                    <LabelsField row={row} meta={meta} onRow={onRow} />
+                  </Field>
+                )}
+                {Object.entries(row.fields ?? {}).map(([k, v]) => (
+                  <Field key={k} label={labels[k] ?? k}>
+                    {v}
+                  </Field>
+                ))}
+                <Field label="Depends on">
+                  <DependsField row={row} onRow={onRow} onOpen={onOpen} onError={onError} />
                 </Field>
-              )}
-              {meta && row.epic && (
-                <Field label="Epic">
-                  <EpicField row={row} meta={meta} onRow={onRow} />
-                </Field>
-              )}
-              {meta && (
-                <Field label="Labels">
-                  <LabelsField row={row} meta={meta} onRow={onRow} />
-                </Field>
-              )}
-              {Object.entries(row.fields ?? {}).map(([k, v]) => (
-                <Field key={k} label={labels[k] ?? k}>
-                  {v}
-                </Field>
-              ))}
-              <Field label="Depends on">
-                <DependsField row={row} onRow={onRow} onOpen={onOpen} onError={onError} />
-              </Field>
-              {(row.blocked_by?.length ?? 0) > 0 && (
-                <Field label="Blocked by">
-                  <ItemIds ids={row.blocked_by!} onOpen={onOpen} />
-                </Field>
-              )}
-              {(row.dependents?.length ?? 0) > 0 && (
-                <Field label="Unblocks">
-                  <ItemIds ids={row.dependents!} onOpen={onOpen} />
-                </Field>
-              )}
-              {(row.closes?.length ?? 0) > 0 && (
-                <Field label="Closes">
-                  <span className="flex flex-wrap gap-x-2">
-                    {row.closes!.map((c) => (
-                      <Reference key={c} row={row} entry={c} onOpen={onOpen} />
-                    ))}
-                  </span>
-                </Field>
-              )}
-              {(row.notes ?? []).map((n, i) => (
-                <Field key={i} label="Note">
-                  {n}
-                </Field>
-              ))}
-              {row.done && <Field label="Done">{row.done}</Field>}
-            </dl>
-          </div>
-          <div className="grid gap-1 px-1 text-xs text-muted-foreground">
-            {(row.created_at || row.created_by) && <p>Created {stamp(row.created_at, row.created_by)}</p>}
-            {(row.closed_at || row.closed_by) && <p>Closed {stamp(row.closed_at, row.closed_by)}</p>}
-          </div>
-        </aside>
+                {(row.blocked_by?.length ?? 0) > 0 && (
+                  <Field label="Blocked by">
+                    <ItemIds ids={row.blocked_by!} onOpen={onOpen} />
+                  </Field>
+                )}
+                {(row.dependents?.length ?? 0) > 0 && (
+                  <Field label="Unblocks">
+                    <ItemIds ids={row.dependents!} onOpen={onOpen} />
+                  </Field>
+                )}
+                {(row.closes?.length ?? 0) > 0 && (
+                  <Field label="Closes">
+                    <span className="flex flex-wrap gap-x-2">
+                      {row.closes!.map((c) => (
+                        <Reference key={c} row={row} entry={c} onOpen={onOpen} />
+                      ))}
+                    </span>
+                  </Field>
+                )}
+                {(row.notes ?? []).map((n, i) => (
+                  <Field key={i} label="Note">
+                    {n}
+                  </Field>
+                ))}
+                {row.done && <Field label="Done">{row.done}</Field>}
+              </dl>
+            </div>
+            <div className="grid gap-1 px-1 text-xs text-muted-foreground">
+              {(row.created_at || row.created_by) && <p>Created {stamp(row.created_at, row.created_by)}</p>}
+              {(row.closed_at || row.closed_by) && <p>Closed {stamp(row.closed_at, row.closed_by)}</p>}
+            </div>
+          </aside>
 
-        <div className="grid min-w-0 grid-cols-1 content-start gap-6">
-          <DescriptionField row={row} onRow={onRow} />
-          <Comments row={row} actor={meta?.actor ?? "?"} setRow={setRow} onChanged={onChanged} onError={onError} />
+          <div className="grid min-w-0 grid-cols-1 content-start gap-6">
+            <DescriptionField row={row} onRow={onRow} />
+            <Comments row={row} actor={meta?.actor ?? "?"} setRow={setRow} onChanged={onChanged} onError={onError} />
+          </div>
         </div>
       </div>
     </div>

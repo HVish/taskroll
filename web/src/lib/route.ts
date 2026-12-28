@@ -82,3 +82,10 @@ export function useRoute(): [Route, Go] {
   );
   return [route, go];
 }
+
+// openFrom opens an item where it was asked for: a new tab with the key a
+// link has for it, or this page.
+export const openFrom = (e: { metaKey: boolean; ctrlKey: boolean }, id: string, onOpen: (id: string) => void) => {
+  if (e.metaKey || e.ctrlKey) window.open(itemPath(id), "_blank", "noopener");
+  else onOpen(id);
+};
