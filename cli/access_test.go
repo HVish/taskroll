@@ -402,3 +402,50 @@ func TestEpicsOverHTTP(t *testing.T) {
 		t.Errorf("the hidden project has %d epics", n)
 	}
 }
+
+// An epic opens with its items, which are its project's to see.
+func TestEpicWithItsItemsOverHTTP(t *testing.T) {
+	at, browser, csrf, _, _ := deniedServer(t, t.TempDir())
+	write := map[string]string{"X-Taskroll-Token": csrf, "Origin": at}
+	read := func(id string) web.Row {
+		t.Helper()
+		status, body := call(t, browser, http.MethodGet, at+"/api/items/"+id, "", nil)
+		var row web.Row
+		if err := json.Unmarshal([]byte(body), &row); err != nil || status != http.StatusOK {
+			t.Fatalf("%s: %d %s", id, status, body)
+		}
+		if lower := strings.ToLower(body); strings.Contains(lower, "concealed") || strings.Contains(lower, "hid-") {
+			t.Errorf("%s tells of a project it may not: %s", id, body)
+		}
+		return row
+	}
+	for _, id := range []string{"SHOP-1", "shop-1"} {
+		row := read(id)
+		var ids []string
+		for _, c := range row.Children {
+			ids = append(ids, c.ID)
+		}
+		if row.ID != "SHOP-1" || row.Project != "SHOP" || strings.Join(ids, " ") != "SHOP-2 SHOP-3" || row.Children[0].Ready || !row.Children[1].Ready {
+			t.Errorf("%s: %+v", id, row)
+		}
+	}
+	for _, id := range []string{"HID-1", "hid-1"} {
+		for path, body := range map[string]string{"": "", "/comments": `{"body":"x"}`, "/edit": `{"title":{"from":"Concealed epic","to":"x"}}`} {
+			method, header := http.MethodPost, write
+			if path == "" {
+				method, header = http.MethodGet, nil
+			}
+			status, got := call(t, browser, method, at+"/api/items/"+id+path, body, header)
+			none, want := call(t, browser, method, at+"/api/items/HID-99"+path, body, header)
+			if status != none || status/100 != 4 || strings.ReplaceAll(strings.ToUpper(got), "HID-1", "HID-99") != strings.ToUpper(want) {
+				t.Errorf("%s%s: %d %s; of one there is not: %d %s", id, path, status, got, none, want)
+			}
+		}
+	}
+	if status, body := call(t, browser, http.MethodPost, at+"/api/items/shop-1/comments", `{"body":"Agreed."}`, write); status != http.StatusOK || !strings.Contains(body, `"author":"robin"`) || !strings.Contains(body, `"children":[`) {
+		t.Errorf("a comment: %d %s", status, body)
+	}
+	if status, _ := call(t, browser, http.MethodPost, at+"/api/items/SHOP-1/comments", `{"body":"x"}`, nil); status != http.StatusForbidden {
+		t.Errorf("a comment without the token: %d", status)
+	}
+}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { ALL, type Filters } from "./api";
 
 // Every address the app has is read and written here. The board, the list
@@ -63,6 +63,8 @@ export function hrefOf({ view, project, item, filters }: Route): string {
 
 // boardOf is a project's board, or the tracker's own.
 export const boardOf = (project: string): Route => ({ view: "board", project, item: null, filters: NO_FILTERS });
+// epicBoard is that board with the items of one epic only, done ones too.
+export const epicBoard = (project: string, epic: string): Route => ({ ...boardOf(project), filters: { ...NO_FILTERS, epic, all: true } });
 export const isAll = (project: string) => project === ALL;
 
 const here = () => parseRoute(window.location.pathname, window.location.search);
@@ -121,6 +123,22 @@ export function useRoute(stay: (next: Route) => boolean): [Route, Go] {
   );
   return [route, go];
 }
+
+// A link's plain click is followed here, any other is the browser's. A row or
+// card around it may have a click of its own, which this one is not.
+const linkTo = (href: string, follow: () => void) => ({
+  href,
+  onClick: (e: MouseEvent) => {
+    e.stopPropagation();
+    if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+    e.preventDefault();
+    follow();
+  },
+});
+export const itemLink = (id: string, onOpen: (id: string) => void) => linkTo(itemPath(id), () => onOpen(id));
+// itemPageLink leads to an item's own page, and keeps what is behind it.
+export const itemPageLink = (id: string, go: Go) => linkTo(itemPath(id), () => go({ view: "item", item: id }));
+export const routeLink = (next: Route, go: Go) => linkTo(hrefOf(next), () => go(next));
 
 // openFrom opens an item where it was asked for: a new tab with the key a
 // link has for it, or this page.

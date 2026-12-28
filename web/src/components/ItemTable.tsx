@@ -60,7 +60,7 @@ export function ItemTable({ rows, projects, onOpen }: { rows: Row[]; projects?: 
                   <ProjectTag projects={projects} id={row.project} />
                 </TableCell>
               )}
-              <TableCell className={cn("hidden md:table-cell", projects ? "max-w-40" : "max-w-52")}>{row.epic && <EpicTag id={row.epic} />}</TableCell>
+              <TableCell className={cn("hidden md:table-cell", projects ? "max-w-40" : "max-w-52")}>{row.epic && <EpicTag id={row.epic} onOpen={onOpen} />}</TableCell>
               <TableCell className="hidden md:table-cell">{row.size && <SizeBadge size={row.size} />}</TableCell>
               <TableCell className={cn("hidden", labels)}>
                 <span className="flex max-w-48 items-center gap-1 overflow-hidden">

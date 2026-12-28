@@ -19,6 +19,7 @@ interface Props {
   version: number; // moves on when the records may have changed
   defaultProject: string; // on a hosted server
   defaultEpic: string;
+  defaultTitle?: string;
   onOpenChange: (open: boolean) => void;
   onCreated: (row: Row) => void;
   onEpicCreated: (epic: { id: string; title: string }) => void;
@@ -26,7 +27,7 @@ interface Props {
 
 const NONE = "__none";
 
-export function NewTaskDialog({ open, meta: page, version, defaultProject, defaultEpic, onOpenChange, onCreated, onEpicCreated }: Props) {
+export function NewTaskDialog({ open, meta: page, version, defaultProject, defaultEpic, defaultTitle = "", onOpenChange, onCreated, onEpicCreated }: Props) {
   const [project, setProject] = useState(defaultProject);
   const own = useProjectMeta((open && project) || undefined, page, version);
   const meta = own ?? page;
@@ -58,8 +59,9 @@ export function NewTaskDialog({ open, meta: page, version, defaultProject, defau
     if (!open) return;
     setProject(defaultProject);
     if (own && (!page.hosted || own.project === defaultProject)) pickEpic(epics.some((e) => e.id === defaultEpic) || !page.hosted ? defaultEpic || epics[0]?.id || "" : (epics[0]?.id ?? ""));
+    else setEpic(""); // chosen once the project has loaded
     setComponent("");
-    setTitle("");
+    setTitle(defaultTitle);
     setDescription("");
     setSize(NONE);
     setDepends("");

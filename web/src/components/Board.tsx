@@ -72,7 +72,7 @@ export function Board({ rows, projects, only, showDone, hiddenDone, onShowAllDon
                   <div className="text-sm leading-snug text-pretty">{row.title}</div>
                   <div className="mt-2 flex flex-wrap items-center gap-1 empty:hidden">
                     {projects && <ProjectTag projects={projects} id={row.project} />}
-                    {row.epic && <EpicTag id={row.epic} />}
+                    {row.epic && <EpicTag id={row.epic} onOpen={onOpen} />}
                     <LabelTags row={row} />
                   </div>
                   <div className="mt-2.5 flex items-center gap-1.5 text-xs">

@@ -696,6 +696,9 @@ type Row struct {
 	// core's to know, not the UI's.
 	Refs map[string]string `json:"refs,omitempty"`
 	URL  string            `json:"url,omitempty"` // where the item reads in a repository browser
+	// Children are the items of an epic that is read on its own, in their
+	// order, without their descriptions and comments.
+	Children []Row `json:"children,omitempty"`
 }
 
 func rowFor(in []*taskroll.Project, x *taskroll.Index, it taskroll.Item) Row {
@@ -725,6 +728,11 @@ func readItem(all Projects, id string) (row Row, err error) {
 			return err
 		}
 		it, ok := x.Get(id)
+		// Get knows epics only where they are numbered like any item.
+		var items []taskroll.Item
+		if i := slices.IndexFunc(x.Files, func(f *taskroll.File) bool { return f.IsEpic() && strings.EqualFold(f.Epic.ID, id) }); i >= 0 {
+			it, items, ok = x.Files[i].Epic, x.Files[i].Items, true
+		}
 		if !ok {
 			return &taskroll.NoItemError{ID: id}
 		}
@@ -732,6 +740,11 @@ func readItem(all Projects, id string) (row Row, err error) {
 			return &taskroll.ArchivedError{ID: id}
 		}
 		row = rowFor(in, x, it)
+		for _, child := range items {
+			c := rowFor(in, x, child)
+			c.Description, c.Comments = "", nil
+			row.Children = append(row.Children, c)
+		}
 		return nil
 	})
 	return row, err

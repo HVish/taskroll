@@ -346,6 +346,77 @@ func TestEdit(t *testing.T) {
 }
 
 // Of edits begun from one value at the same time, one is saved.
+// An epic is read, edited and commented on like any item, and brings its
+// items with it.
+func TestEpicAsAnItem(t *testing.T) {
+	s, _ := fixture(t)
+	get := func(id string) Row {
+		t.Helper()
+		w := s.do(t, req{method: "GET", path: "/api/items/" + id, cookie: true})
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", id, w.Code, w.Body)
+		}
+		row, _ := answer(t, w)
+		return row
+	}
+	if w := s.do(t, write("/api/items/D-002/comments", `{"body":"long talk"}`)); w.Code != http.StatusOK {
+		t.Fatal(w.Body)
+	}
+	for _, status := range []string{"in_progress", "dropped"} {
+		if w := s.do(t, write("/api/items/D-001/status", `{"status":"`+status+`"}`)); w.Code != http.StatusOK {
+			t.Fatal(w.Body)
+		}
+	}
+	for _, id := range []string{"epic-1-demo", "Epic-1-DEMO"} {
+		row := get(id)
+		if row.ID != "epic-1-demo" || row.Type != taskroll.TypeEpic || row.Status != "" || len(row.Children) != 2 {
+			t.Fatalf("%s: %+v", id, row)
+		}
+		first, second := row.Children[0], row.Children[1]
+		if first.ID != "D-001" || first.Status != taskroll.StatusDropped || first.Epic != "epic-1-demo" || second.ID != "D-002" || !second.Ready {
+			t.Errorf("children: %+v", row.Children)
+		}
+		if second.Comments != nil {
+			t.Errorf("a child brings its comments: %+v", second.Comments)
+		}
+	}
+	if row := get("D-002"); row.Children != nil || len(row.Comments) != 1 {
+		t.Errorf("a task: %+v", row)
+	}
+
+	for body, want := range map[string]string{
+		`{"title":{"from":"Demo","to":"Demonstration"}}`: "Demonstration", `{"intro":{"from":"","to":"Why.\n\n- so"}}`: "\nWhy.\n\n- so\n\n",
+	} {
+		w := s.do(t, write("/api/items/epic-1-demo/edit", body))
+		row, _ := answer(t, w)
+		if w.Code != http.StatusOK || row.Title != want && row.Intro != want || len(row.Children) != 2 {
+			t.Errorf("%s: %d %s", body, w.Code, w.Body)
+		}
+	}
+	w := s.do(t, write("/api/items/epic-1-demo/edit", `{"title":{"from":"Demo","to":"Mine"}}`))
+	if _, stale := answer(t, w); w.Code != http.StatusConflict || stale == nil || stale.Title != "Demonstration" || len(stale.Children) != 2 {
+		t.Errorf("over a newer title: %d %s", w.Code, w.Body)
+	}
+	for _, path := range []string{"status", "edit"} {
+		for _, body := range map[string][]string{
+			"status": {`{"status":"done"}`},
+			"edit": {`{"size":{"from":"","to":"S"}}`, `{"description":{"from":"","to":"x"}}`, `{"labels":{"from":[],"to":["x"]}}`, `{"depends":{"from":[],"to":["D-002"]}}`,
+				`{"title":{"from":"Demonstration","to":"x"},"component":{"from":"","to":"api"}}`, `{"epic":{"from":"epic-1-demo","to":"epic-1-demo"}}`},
+		}[path] {
+			if w := s.do(t, write("/api/items/epic-1-demo/"+path, body)); w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "is an epic") {
+				t.Errorf("%s of an epic: %d %s", body, w.Code, w.Body)
+			}
+		}
+	}
+	w = s.do(t, write("/api/items/epic-1-demo/comments", `{"body":"Agreed."}`))
+	if row, _ := answer(t, w); w.Code != http.StatusOK || len(row.Comments) != 1 || row.Comments[0].Author != "tester" || row.Title != "Demonstration" {
+		t.Errorf("a comment: %d %s", w.Code, w.Body)
+	}
+	if w := s.do(t, req{method: "GET", path: "/api/items/epic-2-none", cookie: true}); w.Code != http.StatusNotFound {
+		t.Errorf("an epic there is not: %d", w.Code)
+	}
+}
+
 func TestEditsAtOnce(t *testing.T) {
 	s, _ := fixture(t)
 	const n = 8

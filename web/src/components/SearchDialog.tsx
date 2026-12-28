@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
-import { findItems, useAllItems } from "@/lib/items";
+import { findItems, useSearchItems } from "@/lib/items";
+import { EpicIcon } from "@/lib/epics";
 import { StatusLozenge, TypeIcon } from "./StatusIcon";
 
 // SearchDialog finds any item by its id or title, whatever the filters say.
 export function SearchDialog({ open, onOpenChange, onOpen, onError }: { open: boolean; onOpenChange: (open: boolean) => void; onOpen: (id: string) => void; onError: (msg: string) => void }) {
   const [text, setText] = useState("");
-  const all = useAllItems(open, onError);
+  const all = useSearchItems(open, onError);
   useEffect(() => {
     if (!open) setText("");
   }, [open]);
@@ -27,10 +28,10 @@ export function SearchDialog({ open, onOpenChange, onOpen, onError }: { open: bo
                   onOpen(r.id);
                 }}
               >
-                <TypeIcon type={r.type} />
+                {r.type === "epic" ? <EpicIcon id={r.id} /> : <TypeIcon type={r.type} />}
                 <span className="shrink-0 text-xs font-medium text-muted-foreground">{r.id}</span>
                 <span className="min-w-0 flex-1 truncate">{r.title}</span>
-                <StatusLozenge status={r.status} />
+                {r.type === "epic" ? <span className="text-xs text-muted-foreground">Epic</span> : <StatusLozenge status={r.status} />}
               </CommandItem>
             ))}
           </CommandGroup>

@@ -1,6 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Pencil, Plus, X } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
+import { ArrowUpRight, Pencil, Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -10,6 +9,7 @@ import type { Meta, Row } from "@/lib/api";
 import { useField, valueOf } from "@/lib/edit";
 import { EpicIcon } from "@/lib/epics";
 import { findItems, useAllItems } from "@/lib/items";
+import { itemLink } from "@/lib/route";
 import { Markdown } from "./Markdown";
 import { MarkdownEditor } from "./MarkdownEditor";
 
@@ -62,7 +62,7 @@ function EditButtons({ busy, stale, blank, onCancel }: { busy: boolean; stale: b
 // useDraft is a text being edited: what it began from, and the draft. After
 // a refusal the newer value is on the page, so that is what a second save
 // starts from.
-function useDraft(row: Row, key: "title" | "description", onRow: OnRow) {
+function useDraft(row: Row, key: "title" | "description" | "intro", onRow: OnRow) {
   const field = useField(row, key, onRow);
   const [draft, setDraft] = useState<{ from: string; text: string; stale: boolean } | null>(null);
   const now = valueOf(row, key);
@@ -75,14 +75,14 @@ function useDraft(row: Row, key: "title" | "description", onRow: OnRow) {
     stale: draft?.stale ?? false,
     now,
     draft: draft?.text ?? null,
-    dirty: draft !== null && draft.text !== draft.from,
-    begin: () => setDraft({ from: now, text: now, stale: false }),
+    dirty: draft !== null && draft.text.trim() !== draft.from.trim(),
+    begin: () => setDraft({ from: now, text: now.trim(), stale: false }),
     change: (text: string) => setDraft((d) => d && { ...d, text }),
     end,
     submit: async () => {
       if (!draft || field.busy) return;
       const from = draft.stale ? now : draft.from;
-      if (draft.text === from) return end();
+      if (draft.text.trim() === from.trim()) return end();
       const result = await field.save(draft.text, from);
       if (result === "saved") setDraft(null);
       if (result === "stale") setDraft((d) => d && { ...d, stale: true });
@@ -136,7 +136,7 @@ export function TitleField({ row, onRow }: { row: Row; onRow: OnRow }) {
 }
 
 export function DescriptionField({ row, onRow }: { row: Row; onRow: OnRow }) {
-  const d = useDraft(row, "description", onRow);
+  const d = useDraft(row, row.type === "epic" ? "intro" : "description", onRow);
   if (d.draft === null) {
     return (
       <section aria-label="Description" className="grid grid-cols-1 gap-2">
@@ -146,7 +146,7 @@ export function DescriptionField({ row, onRow }: { row: Row; onRow: OnRow }) {
             <Pencil data-icon="inline-start" /> Edit
           </Button>
         </div>
-        {row.description ? (
+        {d.now.trim() ? (
           // A click starts editing, except one that follows a link or ends a
           // selection. The button above is the same for the keyboard.
           <div
@@ -155,7 +155,7 @@ export function DescriptionField({ row, onRow }: { row: Row; onRow: OnRow }) {
               if (!(e.target as Element).closest("a") && !window.getSelection()?.toString()) d.begin();
             }}
           >
-            <Markdown text={row.description} />
+            <Markdown text={d.now} />
           </div>
         ) : (
           <button type="button" onClick={d.begin} className="rounded-lg border border-dashed px-3 py-4 text-left text-sm text-muted-foreground hover:bg-muted/50">
@@ -177,7 +177,7 @@ export function DescriptionField({ row, onRow }: { row: Row; onRow: OnRow }) {
       onKeyDown={(e) => e.key === "Escape" && !d.dirty && d.end()}
     >
       <h3 className="text-sm font-semibold">Description</h3>
-      {d.stale && <Newer error={d.error}>{d.now ? <Markdown text={d.now} /> : "(empty)"}</Newer>}
+      {d.stale && <Newer error={d.error}>{d.now.trim() ? <Markdown text={d.now} /> : "(empty)"}</Newer>}
       <MarkdownEditor label="Description (markdown)" rows={10} autoFocus dirty={d.dirty} value={d.draft} onChange={d.change} onSubmit={() => void d.submit()} />
       {d.error && !d.stale && (
         <p role="alert" className="text-sm text-destructive">
@@ -266,44 +266,53 @@ export function ComponentField({ row, meta, onRow }: { row: Row; meta: Meta; onR
   );
 }
 
-export function EpicField({ row, meta, onRow }: { row: Row; meta: Meta; onRow: OnRow }) {
+export function EpicField({ row, meta, onRow, onOpen }: { row: Row; meta: Meta; onRow: OnRow; onOpen: (id: string) => void }) {
   const f = useField(row, "epic", onRow);
   const epics = meta.epics ?? [];
   const title = (id: string) => epics.find((e) => e.id === id)?.title ?? id;
   return (
     <>
-      <Select value={row.epic} onValueChange={(v) => void f.save(v)} disabled={f.busy}>
-        <SelectTrigger size="sm" aria-label="Epic" className="-my-1 -ml-3 w-[calc(100%+--spacing(5))] gap-1 bg-transparent hover:bg-muted">
-          <SelectValue>
-            <EpicIcon id={row.epic} /> <span className="truncate">{title(row.epic)}</span>
-          </SelectValue>
-        </SelectTrigger>
-        <SelectContent>
-          {epics.map((e) => (
-            <SelectItem key={e.id} value={e.id}>
-              <EpicIcon id={e.id} /> {e.title}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <div className="-my-1 -ml-3 flex items-center gap-0.5">
+        <Select value={row.epic} onValueChange={(v) => void f.save(v)} disabled={f.busy}>
+          <SelectTrigger size="sm" aria-label="Epic" className="min-w-0 flex-1 gap-1 bg-transparent hover:bg-muted">
+            <SelectValue>
+              <EpicIcon id={row.epic} /> <span className="truncate">{title(row.epic)}</span>
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            {epics.map((e) => (
+              <SelectItem key={e.id} value={e.id}>
+                <EpicIcon id={e.id} /> {e.title}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Button size="icon-xs" variant="ghost" asChild>
+          <a {...itemLink(row.epic, onOpen)} aria-label={`Open the epic ${title(row.epic)}`} title="Open the epic">
+            <ArrowUpRight />
+          </a>
+        </Button>
+      </div>
       <Refused error={f.error} mine={f.mine && title(f.mine)} onRetry={() => void f.save(f.mine!)} onClear={f.clear} />
     </>
   );
 }
 
-// Entry is one value in a list field, with a button that takes it out.
+// Entry is one value in a list field, with a button at its end that takes it
+// out: as high as the shape, and larger for a finger.
 function Entry({ children, name, busy, onRemove }: { children: ReactNode; name: string; busy: boolean; onRemove: () => void }) {
   return (
-    <span className="inline-flex max-w-full items-center gap-0.5">
-      {children}
+    <span className="inline-flex min-h-6 max-w-full items-stretch rounded-lg bg-secondary pl-2 text-xs font-medium text-secondary-foreground pointer-coarse:min-h-8">
+      <span className="min-w-0 self-center py-0.5 break-words">{children}</span>
       <button
         type="button"
         disabled={busy}
         onClick={onRemove}
         aria-label={`Remove ${name}`}
-        className="rounded-full p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        title={`Remove ${name}`}
+        className="grid w-6 shrink-0 place-items-center rounded-r-lg text-muted-foreground hover:bg-foreground/10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset pointer-coarse:w-8"
       >
-        <X className="size-3" />
+        <X aria-hidden className="size-3" />
       </button>
     </span>
   );
@@ -334,7 +343,7 @@ export function LabelsField({ row, meta, onRow }: { row: Row; meta: Meta; onRow:
       <div className="flex flex-wrap items-center gap-1">
         {have.map((l) => (
           <Entry key={l} name={l} busy={f.busy} onRemove={() => toggle(l)}>
-            <Badge variant="secondary">{l}</Badge>
+            {l}
           </Entry>
         ))}
         {/* modal, or the panel's scroll lock stops the wheel in the list */}
@@ -376,7 +385,7 @@ export function LabelsField({ row, meta, onRow }: { row: Row; meta: Meta; onRow:
 
 function OpenItem({ id, text = id, onOpen }: { id: string; text?: string; onOpen: (id: string) => void }) {
   return (
-    <button type="button" className="text-left text-sm font-medium text-primary underline-offset-4 hover:underline" onClick={() => onOpen(id)}>
+    <button type="button" className="text-left font-medium text-primary underline-offset-4 hover:underline" onClick={() => onOpen(id)}>
       {text}
     </button>
   );

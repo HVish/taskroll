@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { api, type Row } from "./api";
+import { useEffect, useMemo, useState } from "react";
+import { ALL, api, type Epic, type Row } from "./api";
 
 const MOST = 50;
 
@@ -14,6 +14,26 @@ export function findItems(rows: Row[], text: string): Row[] {
   });
   const rank = (r: Row) => (typed && r.id.toLowerCase().startsWith(typed) ? 0 : 1);
   return found.sort((a, b) => rank(a) - rank(b)).slice(0, MOST);
+}
+
+const asRow = (e: Epic): Row => ({ id: e.id, type: "epic", status: "todo", title: e.title, epic: "", project: e.project, ready: false });
+
+// useSearchItems is every item, and the epics first.
+export function useSearchItems(open: boolean, onError: (msg: string) => void): Row[] | null {
+  const items = useAllItems(open, onError);
+  const [epics, setEpics] = useState<Epic[]>([]);
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    api
+      .epics(ALL)
+      .then((e) => live && setEpics(e))
+      .catch((e: Error) => live && onError(e.message));
+    return () => {
+      live = false;
+    };
+  }, [open, onError]);
+  return useMemo(() => items && [...epics.map(asRow), ...items], [items, epics]);
 }
 
 // useAllItems loads every item, done ones too, each time a picker opens.

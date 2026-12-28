@@ -40,6 +40,11 @@ export interface Row {
   dependents?: string[];
   refs?: Record<string, string>; // an entry of depends or closes -> the item it names
   url?: string;
+  // An epic's: the text before and after its tasks, and the tasks themselves
+  // when it is read on its own, without their descriptions and comments.
+  intro?: string;
+  outro?: string;
+  children?: Row[];
 }
 
 export interface EpicSummary {

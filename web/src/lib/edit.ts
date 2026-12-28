@@ -5,6 +5,7 @@ interface Values {
   epic: string;
   title: string;
   description: string;
+  intro: string; // an epic's description
   size: string;
   component: string;
   labels: string[];

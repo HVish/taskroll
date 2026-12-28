@@ -1,10 +1,11 @@
 import type { MouseEvent, ReactNode } from "react";
-import { Plus } from "lucide-react";
-import { Sidebar, SidebarContent, SidebarGroup, SidebarGroupAction, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
+import { ListFilter, Plus } from "lucide-react";
+import { Sidebar, SidebarContent, SidebarGroup, SidebarGroupAction, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { ALL, type Meta, type Project } from "@/lib/api";
 import { EpicIcon } from "@/lib/epics";
-import { NO_FILTERS, isAll, hrefOf, type Go, type Route } from "@/lib/route";
+import { NO_FILTERS, isAll, hrefOf, itemLink, type Go, type Route } from "@/lib/route";
 import type { Width } from "@/lib/prefs";
+import { cn } from "@/lib/utils";
 import { AllIcon, ProjectIcon } from "./ProjectHeader";
 import { ResizeHandle } from "./ResizeHandle";
 
@@ -18,9 +19,10 @@ interface Props {
   width: Width;
   onNewProject: () => void;
   onNewEpic: () => void;
+  onOpen: (id: string) => void;
 }
 
-export function AppSidebar({ meta, hosted, projects, current, route, go, width, onNewProject, onNewEpic }: Props) {
+export function AppSidebar({ meta, hosted, projects, current, route, go, width, onNewProject, onNewEpic, onOpen }: Props) {
   const { setOpenMobile } = useSidebar();
   const link = (next: Route) => ({
     href: hrefOf(next),
@@ -94,21 +96,38 @@ export function AppSidebar({ meta, hosted, projects, current, route, go, width, 
               <nav aria-label="Open epics">
                 <SidebarMenu>
                   {epics.map((e) => {
-                    // From the list, stay in the list; from elsewhere, the board.
-                    const next: Route = { view: route.view === "list" ? "list" : "board", project: current, item: null, filters: { ...NO_FILTERS, epic: e.id } };
-                    const here = route.filters.epic === e.id;
+                    // The name opens the epic; the button beside it shows only its
+                    // items, or all again. From the list, that stays in the list.
+                    const only = route.filters.epic === e.id;
+                    const next: Route = { view: route.view === "list" ? "list" : "board", project: current, item: null, filters: only ? NO_FILTERS : { ...NO_FILTERS, epic: e.id } };
+                    const here = only || route.item === e.id;
+                    const label = only ? "Show the items of every epic" : `Show only the items of ${e.title}`;
                     return (
                       <SidebarMenuItem key={e.id}>
-                        <SidebarMenuButton asChild isActive={here}>
-                          <a {...link(next)} title={e.title} aria-current={here ? "true" : undefined}>
+                        {/* On a wide page the button takes the count's place. */}
+                        <SidebarMenuButton asChild isActive={here} className="md:group-has-data-[sidebar=menu-action]/menu-item:pr-2.5">
+                          <a
+                            {...itemLink(e.id, (id) => {
+                              setOpenMobile(false);
+                              onOpen(id);
+                            })}
+                            title={e.title}
+                            aria-current={here ? "true" : undefined}
+                            className="max-md:pr-9"
+                          >
                             <EpicIcon id={e.id} className="size-5" />
                             <span className="min-w-0 flex-1 truncate">{e.title}</span>
                             {hosted && isAll(current) && <span className="text-xs text-muted-foreground">{e.project}</span>}
-                            <span className="text-xs text-muted-foreground tabular-nums" aria-label={`${e.open} open`}>
+                            <span className={cn("text-xs text-muted-foreground tabular-nums md:group-focus-within/menu-item:opacity-0 md:group-hover/menu-item:opacity-0", only && "md:opacity-0")} aria-label={`${e.open} open`}>
                               {e.open}
                             </span>
                           </a>
                         </SidebarMenuButton>
+                        <SidebarMenuAction asChild showOnHover className={cn("top-2 right-2", only && "text-primary md:opacity-100")}>
+                          <a {...link(next)} title={label} aria-label={label}>
+                            <ListFilter />
+                          </a>
+                        </SidebarMenuAction>
                       </SidebarMenuItem>
                     );
                   })}

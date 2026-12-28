@@ -1,10 +1,11 @@
-import { useState, type FormEvent, type MouseEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { Columns3, Layers, List, Pencil, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import type { Project } from "@/lib/api";
-import { NO_FILTERS, hrefOf, isAll, type Go, type Route } from "@/lib/route";
+import { ALL, type Project } from "@/lib/api";
+import { NO_FILTERS, boardOf, isAll, routeLink, type Go, type Route } from "@/lib/route";
 import { cn } from "@/lib/utils";
+import { Crumb } from "./Crumb";
 
 const VIEWS = [
   { view: "board", name: "Board", Icon: Columns3 },
@@ -91,7 +92,15 @@ function Name({ name, onRename }: { name: string; onRename: (name: string) => Pr
 export function ProjectHeader({ name, route, go, onRename }: { name: string; route: Route; go: Go; onRename?: (name: string) => Promise<void> }) {
   return (
     <header className="border-b px-4 pt-4 sm:px-6">
-      <p className="text-xs text-muted-foreground">Projects{onRename && ` / ${route.project}`}</p>
+      <nav aria-label="Breadcrumb" className="text-xs text-muted-foreground">
+        <Crumb {...routeLink(boardOf(route.project ? ALL : ""), go)}>Projects</Crumb>
+        {onRename && (
+          <>
+            {" / "}
+            <Crumb {...routeLink(boardOf(route.project), go)}>{route.project}</Crumb>
+          </>
+        )}
+      </nav>
       <h1 className="mt-1 flex items-center gap-2 text-xl font-semibold tracking-tight">
         {isAll(route.project) ? <AllIcon /> : <ProjectIcon name={name} />}
         {onRename ? <Name key={route.project} name={name} onRename={onRename} /> : <span className="truncate">{name}</span>}
@@ -103,13 +112,8 @@ export function ProjectHeader({ name, route, go, onRename }: { name: string; rou
           return (
             <a
               key={view}
-              href={hrefOf(next)}
+              {...routeLink(next, go)}
               aria-current={here ? "page" : undefined}
-              onClick={(e: MouseEvent) => {
-                if (e.metaKey || e.ctrlKey || e.shiftKey) return;
-                e.preventDefault();
-                go(next);
-              }}
               className={cn(
                 "flex items-center gap-1.5 border-b-2 border-transparent px-2.5 py-2 text-sm font-medium text-muted-foreground outline-none hover:border-border hover:text-foreground focus-visible:bg-muted",
                 here && "border-primary text-primary hover:border-primary hover:text-primary",
