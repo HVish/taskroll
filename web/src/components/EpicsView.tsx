@@ -1,13 +1,15 @@
 import { useEffect, useState } from "react";
-import { ChevronRight, Zap } from "lucide-react";
+import { ChevronRight, Pencil, Plus, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { api, type Epic, type Row } from "@/lib/api";
+import { api, type Epic, type Project, type Row } from "@/lib/api";
 import { EpicIcon } from "@/lib/epics";
 import { NO_FILTERS, hrefOf, openFrom, type Go, type Route } from "@/lib/route";
 import { cn } from "@/lib/utils";
 import { ItemState, SizeBadge } from "./ItemBadges";
 import { Markdown } from "./Markdown";
+import { EpicDialog } from "./ProjectDialogs";
+import { ProjectTag } from "./ProjectHeader";
 import { StatusLozenge, TypeIcon } from "./StatusIcon";
 
 const share = (n: number, total: number) => (total ? Math.round((n / total) * 100) : 0);
@@ -33,9 +35,9 @@ function Progress({ name, done, active, total }: { name: string; done: number; a
 // The columns of the tree: name, status, state, size or progress.
 const GRID = "grid items-center gap-3 px-3 sm:grid-cols-[minmax(0,1fr)_16rem_4.5rem]";
 
-function EpicRow({ epic: e, items, open, onToggle, onOpen, go }: { epic: Epic; items: Row[] | null; open: boolean; onToggle: () => void; onOpen: (id: string) => void; go: Go }) {
+function EpicRow({ epic: e, projects, items, open, onToggle, onEdit, onOpen, go, hosted }: { epic: Epic; hosted: boolean; projects?: Project[]; items: Row[] | null; open: boolean; onToggle: () => void; onEdit: () => void; onOpen: (id: string) => void; go: Go }) {
   const total = e.done + e.open;
-  const board: Route = { view: "board", item: null, filters: { ...NO_FILTERS, epic: e.id, all: true } };
+  const board: Route = { view: "board", project: e.project && hosted ? e.project : "", item: null, filters: { ...NO_FILTERS, epic: e.id, all: true } };
   return (
     <li className="group border-b last:border-b-0">
       <div className={cn(GRID, "relative min-h-12 py-2 hover:bg-accent/60")}>
@@ -50,6 +52,7 @@ function EpicRow({ epic: e, items, open, onToggle, onOpen, go }: { epic: Epic; i
             <ChevronRight aria-hidden className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
             <EpicIcon id={e.id} />
             <span className="truncate text-sm font-semibold">{e.title}</span>
+            {projects && <ProjectTag brief projects={projects} id={e.project} />}
           </button>
           <a
             href={hrefOf(board)}
@@ -62,6 +65,17 @@ function EpicRow({ epic: e, items, open, onToggle, onOpen, go }: { epic: Epic; i
           >
             Open board
           </a>
+          {hosted && (
+            <button
+              type="button"
+              onClick={onEdit}
+              aria-label={`Edit ${e.title}`}
+              title="Edit the title and description"
+              className="relative shrink-0 rounded-md p-1 text-muted-foreground opacity-0 group-hover:opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100 max-sm:opacity-100"
+            >
+              <Pencil aria-hidden className="size-3.5" />
+            </button>
+          )}
         </div>
         <div className="flex items-center gap-3 max-sm:pl-6">
           <Progress name={e.title} done={e.done} active={e.active} total={total} />
@@ -114,14 +128,25 @@ function EpicRow({ epic: e, items, open, onToggle, onOpen, go }: { epic: Epic; i
   );
 }
 
+// NoEpics offers a project its first epic.
+export function NoEpics({ onCreate }: { onCreate: () => void }) {
+  return (
+    <>
+      <p className="max-w-sm text-sm text-muted-foreground">There are no epics yet. An epic is a piece of work that tasks belong to, so it comes first.</p>
+      <Button onClick={onCreate}>Create epic</Button>
+    </>
+  );
+}
+
 // EpicsView is the epics as a tree: each opens to its tasks.
-export function EpicsView({ version, go, onOpen, onError }: { version: number; go: Go; onOpen: (id: string) => void; onError: (msg: string) => void }) {
+export function EpicsView({ project, projects, hosted, version, go, onNewEpic, onChanged, onOpen, onError }: { project: string; projects?: Project[]; hosted: boolean; version: number; go: Go; onNewEpic: () => void; onChanged: (msg: string) => void; onOpen: (id: string) => void; onError: (msg: string) => void }) {
   const [epics, setEpics] = useState<Epic[] | null>(null);
   const [rows, setRows] = useState<Row[] | null>(null);
   const [open, setOpen] = useState<Set<string>>(new Set());
+  const [editing, setEditing] = useState<Epic | null>(null);
   useEffect(() => {
     let live = true;
-    Promise.all([api.epics(), api.all()])
+    Promise.all([api.epics(project), api.items(project, { ...NO_FILTERS, all: true })])
       .then(([e, r]) => {
         if (!live) return;
         setEpics(e);
@@ -131,16 +156,20 @@ export function EpicsView({ version, go, onOpen, onError }: { version: number; g
     return () => {
       live = false;
     };
-  }, [version, onError]);
+  }, [project, version, onError]);
 
   if (!epics) return <Skeleton className="h-64 rounded-2xl" />;
   if (epics.length === 0) {
     return (
       <div className="m-auto grid justify-items-center gap-2 text-center">
         <Zap aria-hidden className="size-8 text-muted-foreground/50" />
-        <p className="text-sm text-muted-foreground">
-          There are no epics yet. Create one with <code className="font-mono">taskroll epic new</code>.
-        </p>
+        {hosted ? (
+          <NoEpics onCreate={onNewEpic} />
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            There are no epics yet. Create one with <code className="font-mono">taskroll epic new</code>.
+          </p>
+        )}
       </div>
     );
   }
@@ -157,6 +186,11 @@ export function EpicsView({ version, go, onOpen, onError }: { version: number; g
         <Button variant="outline" onClick={() => setOpen(new Set(all ? [] : epics.map((e) => e.id)))}>
           {all ? "Collapse all" : "Expand all"}
         </Button>
+        {hosted && (
+          <Button variant="outline" onClick={onNewEpic}>
+            <Plus data-icon="inline-start" /> Create epic
+          </Button>
+        )}
         <span className="ml-auto text-xs text-muted-foreground tabular-nums">{epics.length === 1 ? "1 epic" : `${epics.length} epics`}</span>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -168,11 +202,20 @@ export function EpicsView({ version, go, onOpen, onError }: { version: number; g
           </div>
           <ul>
             {epics.map((e) => (
-              <EpicRow key={e.id} epic={e} items={rows && rows.filter((r) => r.epic === e.id)} open={open.has(e.id)} onToggle={() => toggle(e.id)} onOpen={onOpen} go={go} />
+              <EpicRow key={e.id} epic={e} projects={projects} hosted={hosted} items={rows && rows.filter((r) => r.epic === e.id)} open={open.has(e.id)} onToggle={() => toggle(e.id)} onEdit={() => setEditing(e)} onOpen={onOpen} go={go} />
             ))}
           </ul>
         </div>
       </div>
+      <EpicDialog
+        open={editing !== null}
+        epic={editing ?? undefined}
+        onOpenChange={() => setEditing(null)}
+        onSaved={(e) => {
+          setEditing(null);
+          onChanged(`Saved ${e.id}`);
+        }}
+      />
     </>
   );
 }

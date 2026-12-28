@@ -68,6 +68,8 @@ type BurndownOptions struct {
 	// From and To bound the window, YYYY-MM-DD and inclusive; empty is open.
 	From, To string
 	Now      time.Time // ends a week or month series; zero means time.Now
+	// Max refuses a series of more weeks or months than this; zero is any.
+	Max int
 }
 
 // BurndownRow is one period in which work completed.
@@ -142,7 +144,9 @@ func (p *Project) Burndown(o BurndownOptions) (*BurndownReport, error) {
 	}
 	sort.Strings(keys)
 	if o.GroupBy == GroupWeek || o.GroupBy == GroupMonth {
-		keys = fillPeriods(keys, o, bucket)
+		if keys = fillPeriods(keys, o, bucket); o.Max > 0 && len(keys) > o.Max {
+			return nil, fmt.Errorf("that is more than %d %ss; narrow it with --since", o.Max, o.GroupBy)
+		}
 	}
 
 	cum := 0
@@ -201,7 +205,7 @@ func fillPeriods(keys []string, o BurndownOptions, bucket func(string) string) [
 		first += "-01"
 	}
 	var out []string
-	for t, _ := time.Parse(time.DateOnly, first); t.Format(time.DateOnly) <= last; {
+	for t, _ := time.Parse(time.DateOnly, first); t.Format(time.DateOnly) <= last && (o.Max == 0 || len(out) <= o.Max); {
 		k := bucket(t.Format(time.DateOnly))
 		out = append(out, k)
 		if o.GroupBy == GroupWeek {

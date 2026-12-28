@@ -4,15 +4,18 @@ package db
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"strings"
+	"sync"
 
 	_ "modernc.org/sqlite" // the driver, in Go alone: the server is one static binary
 
@@ -32,15 +35,21 @@ const appID = 0x7461736b // "task"
 // migrations take a database from one version to the next; its user_version
 // counts the ones it has had. One that has been released never changes.
 //
-// An item's row id is its permanent identity: the key people see may change,
-// the row id does not, and it is never used again. record is the item as a
-// line of the JSONL files has it, which is what is read back; the columns
-// beside it are for finding it.
+// An item's row id is its permanent identity: the key people see changes
+// when it moves to another project, the row id does not, and it is never used
+// again. record is the item as a line of the JSONL files has it, which is
+// what is read back; the columns beside it are for finding it.
+//
+// An archived item keeps its row without a file. issued holds every id ever
+// given out and the item it leads to, so none is given out twice. ref holds
+// what depends and closes name, by id: it need not exist yet, as when one of
+// two projects that name each other is imported first.
 var migrations = []string{`
 CREATE TABLE project (
 	id       INTEGER PRIMARY KEY AUTOINCREMENT,
 	key      TEXT NOT NULL UNIQUE,
-	settings TEXT NOT NULL
+	next     INTEGER NOT NULL,
+	settings TEXT NOT NULL CHECK (json_valid(settings))
 ) STRICT;
 CREATE TABLE file (
 	id      INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -51,13 +60,27 @@ CREATE TABLE file (
 CREATE TABLE item (
 	id       INTEGER PRIMARY KEY AUTOINCREMENT,
 	project  INTEGER NOT NULL REFERENCES project (id),
-	file     INTEGER NOT NULL REFERENCES file (id),
+	file     INTEGER REFERENCES file (id),
 	position INTEGER NOT NULL,
-	key      TEXT NOT NULL,
-	record   TEXT NOT NULL CHECK (json_valid(record)),
-	UNIQUE (project, key)
+	key      TEXT NOT NULL UNIQUE,
+	open     INTEGER NOT NULL,
+	record   TEXT CHECK (record IS NULL OR json_valid(record)),
+	CHECK (file IS NULL OR record IS NOT NULL)
 ) STRICT;
 CREATE INDEX item_file ON item (file, position);
+CREATE INDEX item_project ON item (project);
+CREATE TABLE issued (
+	key  TEXT PRIMARY KEY,
+	item INTEGER NOT NULL REFERENCES item (id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX issued_item ON issued (item);
+CREATE TABLE ref (
+	item    INTEGER NOT NULL REFERENCES item (id),
+	key     TEXT NOT NULL,
+	depends INTEGER NOT NULL,
+	PRIMARY KEY (item, key, depends)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX ref_key ON ref (key);
 CREATE TABLE archive (
 	id      INTEGER PRIMARY KEY AUTOINCREMENT,
 	project INTEGER NOT NULL REFERENCES project (id),
@@ -67,8 +90,21 @@ CREATE TABLE archive (
 CREATE INDEX archive_project ON archive (project, id);
 `}
 
-// DB is an open database.
-type DB struct{ sql *sql.DB }
+// DB is an open database. What it holds is read and changed through a View,
+// which knows for whom; only copying whole projects in and out, which is for
+// whoever runs the server, does without.
+type DB struct {
+	sql *sql.DB
+	// decoded holds items as they were last read, by row, because decoding
+	// is most of the time a read takes.
+	mu      sync.Mutex
+	decoded map[int64]decoded
+}
+
+type decoded struct {
+	record string
+	item   taskroll.Item
+}
 
 // Open opens the database in dir.
 func Open(dir string) (*DB, error) {
@@ -115,7 +151,7 @@ func open(file string) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := &DB{s}
+	d := &DB{sql: s, decoded: map[int64]decoded{}}
 	if err := d.migrate(); err != nil {
 		_ = s.Close()
 		return nil, fmt.Errorf("%s: %w", file, err)
@@ -137,6 +173,25 @@ func (d *DB) write(fn func(tx *sql.Tx) error) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// read runs fn in a transaction that only reads, so all it reads is of one
+// moment.
+func (d *DB) read(fn func(tx *sql.Tx) error) error {
+	tx, err := d.sql.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	return fn(tx)
+}
+
+// Check reports whether the database answers.
+func (d *DB) Check() error {
+	return d.read(func(tx *sql.Tx) error {
+		_, err := projects(tx)
+		return err
+	})
 }
 
 func (d *DB) migrate() error {
@@ -164,182 +219,183 @@ func (d *DB) migrate() error {
 	})
 }
 
-var keyShape = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
-
-// CheckKey says whether key can name a project.
-func CheckKey(key string) error {
-	if !keyShape.MatchString(key) {
-		return fmt.Errorf("project key %q must be 2 to 10 capital letters and digits, starting with a letter, e.g. SHOP", key)
-	}
-	return nil
+// project is a row of the table.
+type project struct {
+	id            int64
+	key, settings string
 }
 
-// Keys lists the projects' keys.
-func (d *DB) Keys() ([]string, error) {
-	return texts(d.sql.Query(`SELECT key FROM project ORDER BY key`))
-}
-
-func texts(rows *sql.Rows, err error) ([]string, error) {
+func projects(tx *sql.Tx) ([]project, error) {
+	rows, err := tx.Query(`SELECT id, key, settings FROM project ORDER BY key`)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	var out []string
+	var out []project
 	for rows.Next() {
-		var s string
-		if err := rows.Scan(&s); err != nil {
+		var p project
+		if err := rows.Scan(&p.id, &p.key, &p.settings); err != nil {
 			return nil, err
 		}
-		out = append(out, s)
+		out = append(out, p)
 	}
 	return out, rows.Err()
 }
 
-// NewProject adds an empty project with the settings a new tracker gets.
-func (d *DB) NewProject(key string) error {
-	if err := CheckKey(key); err != nil {
-		return err
-	}
-	settings, err := taskroll.DefaultSettingsFile(taskroll.CurrentFormat)
-	if err != nil {
-		return err
-	}
-	return d.write(func(tx *sql.Tx) error {
-		_, err := addProject(tx, key, string(settings)+"\n")
-		return err
-	})
-}
-
-func addProject(tx *sql.Tx, key, settings string) (int64, error) {
+// addProject adds an empty project, and says so when the key is taken.
+func addProject(tx *sql.Tx, key string, settings []byte) (project, error) {
 	var n int
 	if err := tx.QueryRow(`SELECT count(*) FROM project WHERE key = ?`, key).Scan(&n); err != nil {
-		return 0, err
+		return project{}, err
 	}
 	if n > 0 {
-		return 0, fmt.Errorf("there is a project %s already", key)
+		return project{}, fmt.Errorf("the project key %s is taken", key)
 	}
-	res, err := tx.Exec(`INSERT INTO project (key, settings) VALUES (?, ?)`, key, settings)
+	res, err := tx.Exec(`INSERT INTO project (key, next, settings) VALUES (?, 1, ?)`, key, string(settings))
 	if err != nil {
-		return 0, err
+		return project{}, err
 	}
-	return res.LastInsertId()
+	id, err := res.LastInsertId()
+	return project{id, key, string(settings)}, err
 }
 
-// Project opens the project with that key.
-func (d *DB) Project(key string) (*taskroll.Project, error) {
-	var id int64
-	var settings string
-	err := d.sql.QueryRow(`SELECT id, settings FROM project WHERE key = ?`, key).Scan(&id, &settings)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("no project %s", key)
+// nextID gives out the project's next number. One that is spent already, as
+// the former id of an item that came back from an export, is passed over.
+func nextID(tx *sql.Tx, p project) (string, error) {
+	var n int64
+	if err := tx.QueryRow(`SELECT next FROM project WHERE id = ?`, p.id).Scan(&n); err != nil {
+		return "", err
 	}
-	if err != nil {
-		return nil, err
+	for ; ; n++ {
+		id := fmt.Sprintf("%s-%d", p.key, n)
+		var spent bool
+		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM issued WHERE key = ?)`, id).Scan(&spent); err != nil {
+			return "", err
+		}
+		if !spent {
+			_, err := tx.Exec(`UPDATE project SET next = ? WHERE id = ?`, n+1, p.id)
+			return id, err
+		}
 	}
-	return taskroll.NewProject([]byte(settings), &records{d, id})
-}
-
-// records is one project's, as taskroll.Records.
-type records struct {
-	db      *DB
-	project int64
-}
-
-type querier interface {
-	Query(query string, args ...any) (*sql.Rows, error)
 }
 
 // stored is what the database holds of a project's items, by key, for a
 // write to compare with.
 type stored struct {
 	id, file, position int64
+	open               bool
 	record             string
 }
 
-// load reads a project's files. One query, so it is one moment's state.
-func load(q querier, project int64) ([]*taskroll.File, map[string]stored, map[string]int64, error) {
-	rows, err := q.Query(`SELECT file.id, file.name, item.id, item.position, item.key, item.record
+// contents is one project's files, and what a write to them compares with.
+type contents struct {
+	files []*taskroll.File
+	items map[string]stored
+	names map[string]int64 // the files' rows
+	epics map[int64]string // the epic of each of those
+}
+
+func (d *DB) load(tx *sql.Tx, p project) (*contents, error) {
+	rows, err := tx.Query(`SELECT file.id, file.name, item.id, item.position, item.key, item.open, item.record
 		FROM file LEFT JOIN item ON item.file = file.id
-		WHERE file.project = ? ORDER BY file.id, item.position`, project)
+		WHERE file.project = ? ORDER BY file.id, item.position`, p.id)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	items, ids := map[string]stored{}, map[string]int64{}
+	c := &contents{items: map[string]stored{}, names: map[string]int64{}, epics: map[int64]string{}}
 	var names []string
-	lines := map[string]*bytes.Buffer{}
+	lines := map[string][]stored{}
 	for rows.Next() {
 		var file int64
 		var name string
 		var id, position sql.NullInt64
 		var key, record sql.NullString
-		if err := rows.Scan(&file, &name, &id, &position, &key, &record); err != nil {
-			return nil, nil, nil, err
+		var open sql.NullBool
+		if err := rows.Scan(&file, &name, &id, &position, &key, &open, &record); err != nil {
+			return nil, err
 		}
-		if _, ok := ids[name]; !ok {
-			ids[name], lines[name] = file, &bytes.Buffer{}
+		if _, ok := c.names[name]; !ok {
+			c.names[name] = file
 			names = append(names, name)
 		}
 		if id.Valid {
-			items[key.String] = stored{id.Int64, file, position.Int64, record.String}
-			lines[name].WriteString(record.String + "\n")
+			s := stored{id.Int64, file, position.Int64, open.Bool, record.String}
+			c.items[key.String] = s
+			lines[name] = append(lines[name], s)
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
-	var files []*taskroll.File
 	for _, name := range names {
-		// The same reading, and the same checks, as a file's.
-		f, err := taskroll.Decode(filepath.Join(taskroll.DataDir(""), name), lines[name].Bytes())
+		f, err := d.decode(filepath.Join(taskroll.DataDir(""), name), lines[name])
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, err
 		}
-		files = append(files, f)
+		c.files = append(c.files, f)
+		c.epics[c.names[name]] = f.Epic.ID
 	}
-	taskroll.SortFiles(files)
-	return files, items, ids, nil
+	taskroll.SortFiles(c.files)
+	return c, nil
 }
 
-func (r *records) Load() ([]*taskroll.File, error) {
-	files, _, _, err := load(r.db.sql, r.project)
-	return files, err
-}
-
-func (r *records) Archived() ([]string, error) {
-	return texts(r.db.sql.Query(`SELECT line FROM archive WHERE project = ? ORDER BY id`, r.project))
-}
-
-func (r *records) Write(fn func(files []*taskroll.File) (taskroll.Change, error)) error {
-	return r.db.write(func(tx *sql.Tx) error {
-		files, items, ids, err := load(tx, r.project)
-		if err != nil {
-			return err
+// decode makes a file of its rows. Those that have changed since they were
+// last read are read, and checked, as a file's are.
+func (d *DB) decode(path string, rows []stored) (*taskroll.File, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var lines bytes.Buffer
+	for _, r := range rows {
+		if d.decoded[r.id].record != r.record {
+			lines.WriteString(r.record + "\n")
 		}
-		c, err := fn(files)
-		if err != nil {
-			return err
+	}
+	fresh, err := taskroll.Decode(path, lines.Bytes())
+	if err != nil {
+		return nil, err
+	}
+	read := fresh.Records()
+	f := &taskroll.File{Path: path}
+	for _, r := range rows {
+		if d.decoded[r.id].record != r.record {
+			d.decoded[r.id] = decoded{r.record, read[0]}
+			read = read[1:]
 		}
-		return save(tx, r.project, c, items, ids)
-	})
+		// A copy, because a write changes what it is given.
+		it := d.decoded[r.id].item
+		it.Depends, it.Closes, it.Notes = slices.Clone(it.Depends), slices.Clone(it.Closes), slices.Clone(it.Notes)
+		it.Labels, it.Fields, it.Comments = slices.Clone(it.Labels), maps.Clone(it.Fields), slices.Clone(it.Comments)
+		if it.Type == taskroll.TypeEpic {
+			f.Epic = it
+		} else {
+			f.Items = append(f.Items, it)
+		}
+	}
+	return f, nil
 }
 
-// save writes a change. Only rows that differ are written, and an item keeps
-// its row wherever it moves.
-func save(tx *sql.Tx, project int64, c taskroll.Change, items map[string]stored, ids map[string]int64) error {
+func encode(it taskroll.Item) (string, error) {
+	raw, err := taskroll.Encode(&taskroll.File{Items: []taskroll.Item{it}})
+	return strings.TrimSuffix(string(raw), "\n"), err
+}
+
+// save writes a change to what have holds. Only rows that differ are written,
+// and an item keeps its row wherever it moves.
+func (d *DB) save(tx *sql.Tx, p project, c taskroll.Change, have *contents) error {
 	changed, kept := map[int64]bool{}, map[string]bool{}
 	for _, f := range c.Files {
 		name := path.Base(filepath.ToSlash(f.Path))
-		file, ok := ids[name]
+		file, ok := have.names[name]
 		if !ok {
-			res, err := tx.Exec(`INSERT INTO file (project, name) VALUES (?, ?)`, project, name)
+			res, err := tx.Exec(`INSERT INTO file (project, name) VALUES (?, ?)`, p.id, name)
 			if err != nil {
 				return err
 			}
 			if file, err = res.LastInsertId(); err != nil {
 				return err
 			}
-			ids[name] = file
+			have.names[name] = file
 		}
 		changed[file] = true
 		last := int64(-1)
@@ -347,43 +403,102 @@ func save(tx *sql.Tx, project int64, c taskroll.Change, items map[string]stored,
 			if err := it.Validate(); err != nil {
 				return err
 			}
-			raw, err := taskroll.Encode(&taskroll.File{Items: []taskroll.Item{it}})
-			if err != nil {
-				return err
+			if taskroll.Prefix(it.ID) != p.key {
+				return fmt.Errorf("%s is not an id of the project %s", it.ID, p.key)
 			}
-			record := strings.TrimSuffix(string(raw), "\n")
 			if kept[it.ID] {
 				return fmt.Errorf("%s is given twice", it.ID)
 			}
 			kept[it.ID] = true
-			have, ok := items[it.ID]
-			// Positions only have to rise, so taking one out moves none.
-			position := last + 1
-			if ok && have.file == file && have.position > last {
-				position = have.position
-			}
-			last = position
-			switch {
-			case !ok:
-				_, err = tx.Exec(`INSERT INTO item (project, file, position, key, record) VALUES (?, ?, ?, ?, ?)`, project, file, position, it.ID, record)
-			case have.file != file || have.position != position || have.record != record:
-				_, err = tx.Exec(`UPDATE item SET file = ?, position = ?, record = ? WHERE id = ?`, file, position, record, have.id)
-			}
+			record, err := encode(it)
 			if err != nil {
 				return err
 			}
+			was, ok := have.items[it.ID]
+			now := stored{id: was.id, file: file, position: last + 1, open: it.Open(), record: record}
+			if it.Type == taskroll.TypeEpic {
+				now.open = f.EpicOpen()
+			}
+			// Positions only have to rise, so taking one out moves none.
+			if ok && was.file == file && was.position > last {
+				now.position = was.position
+			}
+			last = now.position
+			if !ok {
+				if now.id, err = addItem(tx, p, it.ID, now); err != nil {
+					return err
+				}
+			} else if was != now {
+				if _, err := tx.Exec(`UPDATE item SET file = ?, position = ?, open = ?, record = ? WHERE id = ?`, now.file, now.position, now.open, now.record, now.id); err != nil {
+					return err
+				}
+			}
+			if was.record != now.record {
+				if err := saveRefs(tx, now.id, it); err != nil {
+					return err
+				}
+			}
 		}
 	}
-	for key, have := range items {
-		if changed[have.file] && !kept[key] {
-			if _, err := tx.Exec(`DELETE FROM item WHERE id = ?`, have.id); err != nil {
+	// What is gone from the files is archived, and must be in the archive: a
+	// change that merely lost an item is not saved.
+	archived := map[string]bool{}
+	for _, line := range c.Lines {
+		id, err := archivedID(line)
+		if err != nil {
+			return err
+		}
+		archived[id] = true
+	}
+	for key, was := range have.items {
+		if changed[was.file] && !kept[key] {
+			if !archived[key] && !archived[have.epics[was.file]] {
+				return fmt.Errorf("the change leaves %s out without archiving or moving it; nothing was saved", key)
+			}
+			if _, err := tx.Exec(`UPDATE item SET file = NULL, open = 0 WHERE id = ?`, was.id); err != nil {
 				return err
 			}
 		}
 	}
 	for _, line := range c.Lines {
-		if _, err := tx.Exec(`INSERT INTO archive (project, name, line) VALUES (?, ?, ?)`, project, c.Archive, line); err != nil {
+		if _, err := tx.Exec(`INSERT INTO archive (project, name, line) VALUES (?, ?, ?)`, p.id, c.Archive, line); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// addItem adds an item and spends its id. One with no file is archived.
+func addItem(tx *sql.Tx, p project, id string, s stored) (int64, error) {
+	file, record := sql.NullInt64{Int64: s.file, Valid: s.file != 0}, sql.NullString{String: s.record, Valid: s.record != ""}
+	res, err := tx.Exec(`INSERT INTO item (project, file, position, key, open, record) VALUES (?, ?, ?, ?, ?, ?)`, p.id, file, s.position, id, s.open, record)
+	if err != nil {
+		return 0, err
+	}
+	row, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	return row, issue(tx, id, row)
+}
+
+// issue spends an id on an item, for good.
+func issue(tx *sql.Tx, id string, item int64) error {
+	_, err := tx.Exec(`INSERT INTO issued (key, item) VALUES (?, ?)`, id, item)
+	return err
+}
+
+func saveRefs(tx *sql.Tx, item int64, it taskroll.Item) error {
+	if _, err := tx.Exec(`DELETE FROM ref WHERE item = ?`, item); err != nil {
+		return err
+	}
+	for i, refs := range [][]string{it.Closes, it.Depends} {
+		for _, r := range refs {
+			if id, ok := taskroll.KeyedRef(r); ok {
+				if _, err := tx.Exec(`INSERT OR IGNORE INTO ref (item, key, depends) VALUES (?, ?, ?)`, item, id, i); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil

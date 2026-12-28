@@ -43,6 +43,9 @@ const (
 // RenderEpic renders a file as the epic markdown.
 func (md Markdown) RenderEpic(f *File) string {
 	heading := fmt.Sprintf("# EPIC %d: %s\n", f.Number(), f.Epic.Title)
+	if f.Epic.Schema == KeyedSchema {
+		heading = fmt.Sprintf("# %s: %s\n", f.Epic.ID, f.Epic.Title)
+	}
 	if f.Epic.Archived != "" {
 		return fmt.Sprintf("%s\n\n%s\n\nComplete. Archived at %s - the full task list and its\nimplementation notes are in [%s](../archive/%s).\n",
 			strings.TrimSuffix(heading, "\n"), md.ArchivedMarker, f.Epic.Archived, f.Epic.ArchivedFile, f.Epic.ArchivedFile)
@@ -118,6 +121,9 @@ func (md Markdown) LineBody(it Item) string {
 		segs = append(segs, "Closes: "+strings.Join(it.Closes, ", "))
 	}
 	segs = append(segs, it.Notes...)
+	if it.Component != "" {
+		segs = append(segs, "Component: "+it.Component)
+	}
 	for _, f := range md.Fields {
 		if v := it.Fields[f.Key]; v != "" {
 			segs = append(segs, f.Label+": "+v)

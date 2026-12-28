@@ -35,6 +35,9 @@ type Settings struct {
 	// without a format is 1.0. Version returns the two together.
 	Format      int `json:"format,omitempty"`
 	FormatMinor int `json:"-"`
+	// Key is the project's key, which every id in the tracker starts with.
+	// A tracker of format 2 has one, and no other does.
+	Key string `json:"-"`
 	// Name is the project the tracker belongs to. The web UI shows it in
 	// the browser tab, as "<name> - taskroll", and in its header, so boards
 	// of several projects open at once can be told apart. Empty shows
@@ -134,13 +137,15 @@ func parseSettings(path string, raw []byte) (Settings, error) {
 	var peek struct {
 		Format Format `json:"format"`
 	}
-	if json.Unmarshal(raw, &peek) == nil && peek.Format.Major > FormatMajor {
-		return Settings{}, &NewerError{Path: path, What: "format", Have: peek.Format.Major, Supported: FormatMajor}
+	if json.Unmarshal(raw, &peek) == nil && peek.Format.Major > KeyedMajor {
+		return Settings{}, &NewerError{Path: path, What: "format", Have: peek.Format.Major, Supported: KeyedMajor}
 	}
-	// The format is decoded whole here, where it shadows Settings.Format.
+	// The format is decoded whole here, where it shadows Settings.Format,
+	// and so is the key, which only one format has.
 	var doc struct {
 		Settings
 		Format *Format `json:"format"`
+		Key    *string `json:"key"`
 	}
 	decode := decodeStrict
 	if peek.Format.NewerMinor() {
@@ -158,6 +163,12 @@ func parseSettings(path string, raw []byte) (Settings, error) {
 	s.Format = 1
 	if doc.Format != nil {
 		s.Format, s.FormatMinor = doc.Format.Major, doc.Format.Minor
+	}
+	if doc.Key != nil {
+		if s.Format < KeyedMajor {
+			return Settings{}, fmt.Errorf("%s: key needs \"format\": %d, whose ids are made of it", path, KeyedMajor)
+		}
+		s.Key = *doc.Key
 	}
 	def := DefaultSettings()
 	if err := keysNeedTheirFormat(raw, s.Version()); err != nil {
@@ -178,8 +189,13 @@ func parseSettings(path string, raw []byte) (Settings, error) {
 // Validate checks the settings are coherent: names are well-formed and
 // unique, and every collection is a type the records know.
 func (s Settings) Validate() error {
-	if s.Format < 0 || s.Format > FormatMajor {
-		return fmt.Errorf("format %d is not one this build supports (1 to %d)", s.Format, FormatMajor)
+	if s.Format < 0 || s.Format > KeyedMajor {
+		return fmt.Errorf("format %d is not one this build supports (1 to %d)", s.Format, KeyedMajor)
+	}
+	if s.Format == KeyedMajor {
+		if err := CheckKey(s.Key); err != nil {
+			return fmt.Errorf("format %d: %w", KeyedMajor, err)
+		}
 	}
 	if strings.Count(s.Banner, "%s") != 1 || strings.ContainsAny(s.Banner, "\n\r") {
 		return fmt.Errorf("banner must be one line holding %%s once, for the data file's name")
@@ -225,6 +241,18 @@ func (s Settings) Validate() error {
 			return fmt.Errorf("collection dir %q must be a new lower-case directory name", c.Dir)
 		}
 		dirs[c.Dir] = true
+		if s.Format == KeyedMajor {
+			// A file system that ignores case would mix the two up.
+			if keyedID.MatchString(strings.ToUpper(c.Dir)) {
+				return fmt.Errorf("collection dir %q reads as an id", c.Dir)
+			}
+			if c.Series != "" {
+				return fmt.Errorf("collection %q: a series has no meaning in format %d, where every id starts with the project's key", c.Dir, KeyedMajor)
+			}
+			if !slices.Contains(c.Keys, "id") {
+				return fmt.Errorf("collection %q: keys must include id in format %d", c.Dir, KeyedMajor)
+			}
+		}
 		if c.Series != "" && !seriesName.MatchString(c.Series) {
 			return fmt.Errorf("collection %q: series %q is not upper-case letters", c.Dir, c.Series)
 		}
@@ -312,6 +340,64 @@ func (s Settings) Version() Format {
 	return Format{s.Format, s.FormatMinor}
 }
 
+// schema is the record schema the tracker's records are written in.
+func (s Settings) schema() int {
+	if s.Key != "" {
+		return KeyedSchema
+	}
+	return SchemaVersion
+}
+
+// KeyedSettings returns a settings file, of any format or empty for the
+// defaults, as the one of the project key: format 2, with no series. An empty
+// name keeps the one it has.
+func KeyedSettings(raw []byte, key, name string) ([]byte, error) {
+	s := DefaultSettings()
+	if len(raw) > 0 {
+		var err error
+		if s, err = parseSettings(SettingsFile, raw); err != nil {
+			return nil, err
+		}
+	}
+	if s.Version().NewerMinor() {
+		return nil, fmt.Errorf("%s is format %s, with settings this build would drop; upgrade taskroll: %s", SettingsFile, s.Version(), UpgradeCommand)
+	}
+	s.Format, s.FormatMinor, s.Key = KeyedFormat.Major, KeyedFormat.Minor, key
+	if name != "" {
+		s.Name = name
+	}
+	s.Collections = slices.Clone(s.Collections)
+	for i := range s.Collections {
+		c := &s.Collections[i]
+		c.Series = ""
+		if !slices.Contains(c.Keys, "id") {
+			c.Keys = append([]string{"id"}, c.Keys...)
+		}
+	}
+	if err := s.Validate(); err != nil {
+		return nil, err
+	}
+	out, err := marshalSettings(fullSettings(s, KeyedFormat))
+	return append(out, '\n'), err
+}
+
+// ReplacementSettings checks raw as new settings for the project key, and
+// returns them as they are stored. What its ids are made of cannot change.
+func ReplacementSettings(raw []byte, key string) ([]byte, error) {
+	s, err := parseSettings(SettingsFile, raw)
+	switch {
+	case err != nil:
+		return nil, err
+	case s.Format != KeyedMajor:
+		return nil, fmt.Errorf("the format of a project on a server is %s and does not change; this says %s", KeyedFormat, s.Version())
+	case s.Key != key:
+		return nil, fmt.Errorf("the key of %s does not change; this says %s", key, s.Key)
+	case s.Name == "":
+		return nil, fmt.Errorf("a project needs a name")
+	}
+	return KeyedSettings(raw, key, "")
+}
+
 // keysNeedTheirFormat refuses a settings key newer than the format the file
 // declares. Declaring it is what lets a build that predates the key read the
 // file and warn, where it would otherwise refuse the key as unknown.
@@ -347,6 +433,7 @@ func hasPath(doc map[string]any, path []string) bool {
 // Settings.
 type settingsFile struct {
 	Format          Format           `json:"format"`
+	Key             *string          `json:"key,omitempty"`
 	Name            *string          `json:"name,omitempty"`
 	Banner          string           `json:"banner"`
 	BrowseURL       string           `json:"browse_url"`
@@ -371,11 +458,14 @@ func fullSettings(s Settings, f Format) settingsFile {
 		Epic:        epicSettingsFile{Legend: s.Epic.Legend, Fields: s.Epic.Fields, Markers: s.Epic.Markers, CloseTitles: s.Epic.CloseTitles},
 		Collections: s.Collections,
 	}
-	if f.Minor >= 1 {
+	if f.Major == KeyedMajor {
+		out.Key = &s.Key
+	}
+	if !f.Less(Format{1, 1}) {
 		fy := max(s.FiscalYearStart, 1)
 		out.FiscalYearStart = &fy
 	}
-	if f.Minor >= 2 {
+	if !f.Less(Format{1, 2}) {
 		out.Name = &s.Name
 	}
 	// Empty lists are written as [] rather than null, as a person would.
@@ -447,7 +537,7 @@ func settingEntries(s Settings, raw []byte) ([]SettingEntry, Format, error) {
 		}
 	}
 	have := s.Version()
-	top, err := flatSettings(fullSettings(s, CurrentFormat))
+	top, err := flatSettings(fullSettings(s, newestOf(have.Major)))
 	if err != nil {
 		return nil, Format{}, err
 	}

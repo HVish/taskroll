@@ -46,10 +46,10 @@ func Commands(h Hooks) []*cobra.Command {
 	tr := &tracker{}
 	cmds := append(tr.shared(), configCmd(tr), initCmd(), fmtCmd(), mergeDriverCmd(), indexCmd(), serveCmd(),
 		upgradeCmd(), serverCmd(), loginCmd(), logoutCmd())
-	server := serverHere()
+	here := serverHere()
 	for _, c := range cmds {
-		if server != "" {
-			sendTo(server, c, nil)
+		if here.Server != "" {
+			sendTo(here, c, nil)
 		}
 		invocationIn(c)
 		withRecordHint(c)
@@ -63,12 +63,6 @@ type tracker struct {
 	served *served
 }
 
-// served is a server's side of one request.
-type served struct {
-	open  func() (*taskroll.Project, error)
-	actor string // who the token belongs to
-}
-
 // shared are the commands that mean the same wherever the tracker lives. In
 // a repository that names a server they run there; the rest are about files
 // in a repository, or about this machine.
@@ -76,6 +70,7 @@ func (tr *tracker) shared() []*cobra.Command {
 	return []*cobra.Command{
 		tr.whoamiCmd(), tr.listCmd(), tr.showCmd(), tr.statusCmd(), tr.doneCmd(), tr.editCmd(), tr.commentCmd(),
 		tr.velocityCmd(), tr.newEntryCmd(), tr.addCmd(), tr.epicCmd(), tr.archiveCmd(), tr.burndownCmd(),
+		tr.projectCmd(),
 	}
 }
 
@@ -107,13 +102,26 @@ func (tr *tracker) settings() taskroll.Settings {
 	return taskroll.DefaultSettings()
 }
 
+// editSettings are the ones edit takes its flags from: on a server, where it
+// may be about any project, those of all of them.
+func (tr *tracker) editSettings() taskroll.Settings {
+	if tr.served == nil {
+		return tr.settings()
+	}
+	var s taskroll.Settings
+	all, err := tr.served.view.Projects()
+	if err != nil {
+		return s // which the command itself will report
+	}
+	for _, p := range all {
+		s.Epic.Fields = append(s.Epic.Fields, p.Settings.Epic.Fields...)
+	}
+	return s
+}
+
 func (tr *tracker) dir() (string, error) {
 	if tr.served != nil {
-		p, err := tr.served.open()
-		if err != nil {
-			return "", err
-		}
-		return p.Dir, nil
+		return "", nil // only who the token belongs to counts there
 	}
 	return trackerDir()
 }
@@ -223,8 +231,12 @@ func openAt(dir string) (*taskroll.Project, error) {
 	p, err := open(dir)
 	if err == nil && p.Settings.Version().NewerMinor() {
 		newerMinor.Do(func() {
+			known := taskroll.CurrentFormat
+			if p.Settings.Key != "" {
+				known = taskroll.KeyedFormat
+			}
 			warn(os.Stderr, "%s is format %s; this build knows up to %s, so it ignores the settings added since. Upgrade with: %s",
-				taskroll.SettingsFile, p.Settings.Version(), taskroll.CurrentFormat, taskroll.UpgradeCommand)
+				taskroll.SettingsFile, p.Settings.Version(), known, taskroll.UpgradeCommand)
 		})
 	}
 	return p, err
@@ -265,18 +277,27 @@ func splitCSV(raw string) []string {
 
 // fieldFlags registers a string flag per epic field and a bool flag per
 // marker in the settings, so a project's own vocabulary (phase, pilot) is
-// typed as flags without any code knowing it.
+// typed as flags without any code knowing it. The command's own flags come
+// first: a field of the same name is set with --field, a marker with --label.
 type fieldFlags struct {
 	fields  map[string]*string
 	markers map[string]*bool
+}
+
+func flagName(field string) string { return strings.ReplaceAll(field, "_", "-") }
+
+// taken reports whether a command already has a flag of that name. Cobra adds
+// help last.
+func taken(cmd *cobra.Command, name string) bool {
+	return name == "help" || cmd.Flags().Lookup(name) != nil
 }
 
 func addFieldFlags(cmd *cobra.Command, s taskroll.Settings, what string, markers bool) fieldFlags {
 	ff := fieldFlags{fields: map[string]*string{}, markers: map[string]*bool{}}
 	fl := cmd.Flags()
 	for _, f := range s.Epic.Fields {
-		name := strings.ReplaceAll(f.Key, "_", "-")
-		if fl.Lookup(name) != nil {
+		name := flagName(f.Key)
+		if taken(cmd, name) {
 			continue
 		}
 		v := new(string)
@@ -284,7 +305,7 @@ func addFieldFlags(cmd *cobra.Command, s taskroll.Settings, what string, markers
 		fl.StringVar(v, name, "", fmt.Sprintf("%s (the %q field)%s", f.Label, f.Key, what))
 	}
 	for _, m := range s.Epic.Markers {
-		if !markers || fl.Lookup(m.Label) != nil {
+		if !markers || taken(cmd, m.Label) {
 			continue
 		}
 		v := new(bool)
@@ -308,11 +329,14 @@ func (tr *tracker) addCmd() *cobra.Command {
 		Example: "  TRACKER add --epic epic-2-payments --series PAY --title 'Refunds' --size M --depends PAY-001",
 		Args:    cobra.NoArgs,
 	}
-	ff := addFieldFlags(cmd, tr.settings(), "", true)
+	var ff fieldFlags
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 		p, err := tr.writable()
 		if err != nil {
 			return err
+		}
+		if s := tr.served; s != nil && !cmd.Flags().Changed("component") {
+			t.Component = s.component
 		}
 		t.Depends, t.Closes = splitCSV(depends), splitCSV(closes)
 		t.Fields = map[string]string{}
@@ -354,6 +378,16 @@ func (tr *tracker) addCmd() *cobra.Command {
 	fl.BoolVar(&t.Blocker, "blocker", false, "mark as [BLOCKER]")
 	fl.BoolVar(&t.Bug, "bug", false, "a bug in shipped behaviour")
 	fl.StringSliceVar(&t.Labels, "label", nil, "labels to filter by later, e.g. frontend,import")
+	if tr.keyed() {
+		cmd.Long = "Validates the task, gives it the next number of its project and adds it to the epic. An\n" +
+			"id is never given out twice."
+		cmd.Example = "  TRACKER add --epic SHOP-3 --title 'Refunds' --size M --depends SHOP-7,API-2 --component api"
+		fl.Lookup("epic").Usage = "the epic to add to, e.g. SHOP-3 (required)"
+		_, _ = fl.MarkHidden("id"), fl.MarkHidden("series")
+		fl.StringVar(&t.Component, "component", "", "the part of the project it is about, e.g. api; default the repository's, '' for none")
+	}
+	tr.projectFlag(cmd, oneProjectHelp)
+	ff = addFieldFlags(cmd, tr.settings(), "", true)
 	_ = cmd.MarkFlagRequired("epic")
 	_ = cmd.MarkFlagRequired("title")
 	return cmd
@@ -392,7 +426,17 @@ func (tr *tracker) epicCmd() *cobra.Command {
 	newCmd.Flags().StringVar(&e.Slug, "slug", "", "id part after the number, e.g. auth-provisioning (required)")
 	newCmd.Flags().StringVar(&e.Title, "title", "", "heading after 'EPIC N:' (required)")
 	newCmd.Flags().StringArrayVar(&e.Intro, "intro", nil, "an intro paragraph; repeat for more")
-	_ = newCmd.MarkFlagRequired("slug")
+	if tr.keyed() {
+		newCmd.Short = "Create an epic"
+		newCmd.Long = "Gives it the next number of its project, and writes its record with the settings' legend\n" +
+			"and the intro paragraphs, one line each; add tasks with add."
+		newCmd.Example = "  TRACKER epic new --title 'Payments' --intro 'Checkout and refunds.'"
+		newCmd.Flags().Lookup("title").Usage = "its heading (required)"
+		_ = newCmd.Flags().MarkHidden("slug")
+	} else {
+		_ = newCmd.MarkFlagRequired("slug")
+	}
+	tr.projectFlag(newCmd, oneProjectHelp)
 	_ = newCmd.MarkFlagRequired("title")
 	cmd.AddCommand(newCmd, tr.epicListCmd())
 	return cmd
@@ -480,7 +524,7 @@ func runIndex(o out, check bool) error {
 }
 
 func (tr *tracker) archiveCmd() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "archive [version]",
 		Short: "Sweep closed entries and completed epics into the quarterly archive",
 		Long: "Done entries are appended to archive/YYYY-QN.jsonl and their records and files\n" +
@@ -514,6 +558,8 @@ func (tr *tracker) archiveCmd() *cobra.Command {
 			return nil
 		},
 	}
+	tr.projectFlag(cmd, oneProjectHelp)
+	return cmd
 }
 
 func (tr *tracker) burndownCmd() *cobra.Command {
@@ -554,6 +600,9 @@ func (tr *tracker) burndownCmd() *cobra.Command {
 					return err
 				}
 			}
+			if tr.served != nil {
+				o.Max = maxWeeks
+			}
 			s, err := p.RenderBurndown(o)
 			if err != nil {
 				return err
@@ -568,5 +617,6 @@ func (tr *tracker) burndownCmd() *cobra.Command {
 	fl.IntVar(&fyStart, "fy-start", 0, "month the financial year opens in, 1 to 12 (4 for April); default fiscal_year_start, else 1")
 	fl.StringVar(&o.From, "since", "", "first day to chart, YYYY-MM-DD")
 	fl.StringVar(&o.To, "until", "", "last day to chart, YYYY-MM-DD")
+	tr.projectFlag(cmd, oneProjectHelp)
 	return cmd
 }

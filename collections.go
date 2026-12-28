@@ -2,6 +2,7 @@ package taskroll
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -225,6 +226,9 @@ func (p *Project) validateEntry(c CollectionSpec, e NewEntry) (map[string]string
 			return nil, fmt.Errorf("size %q is not one of %s", e.Size, p.sizeNames())
 		}
 	}
+	if p.keyed() && e.Slug != "" {
+		return nil, fmt.Errorf("an entry here gets the next number of its project, %s-N; leave --slug out", p.Settings.Key)
+	}
 	if c.Series != "" && e.Slug != "" {
 		return nil, fmt.Errorf("only an unnumbered entry takes a slug; a %s entry is numbered", e.Type)
 	}
@@ -268,6 +272,9 @@ func (p *Project) AddEntry(actor string, e NewEntry) (Item, error) {
 	if !p.Initialised() {
 		return Item{}, ErrNotInitialised
 	}
+	if err := p.checkTyped(append([]string{e.Title, e.Body}, slices.Collect(maps.Values(e.Fields))...)...); err != nil {
+		return Item{}, err
+	}
 	title := strings.TrimSpace(e.Title)
 	s := p.Store(actor)
 	if slices.Contains(c.Keys, "opened") {
@@ -275,14 +282,20 @@ func (p *Project) AddEntry(actor string, e NewEntry) (Item, error) {
 	}
 
 	var it Item
-	err = s.Mutate(func(files []*File) ([]*File, error) {
+	err = s.mutate(func(w *Writing) ([]*File, error) {
+		files := w.Files
 		var id string
-		if c.Series != "" {
-			var err error
+		var err error
+		switch {
+		case p.keyed():
+			if id, err = w.Next(); err != nil {
+				return nil, err
+			}
+		case c.Series != "":
 			if id, err = p.nextOrFirst(files, c.Series); err != nil {
 				return nil, err
 			}
-		} else {
+		default:
 			id = e.Slug
 			if id == "" {
 				id = Slugify(title)

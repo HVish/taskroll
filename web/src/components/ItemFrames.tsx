@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import type { Width } from "@/lib/prefs";
-import type { Go } from "@/lib/route";
+import { hrefOf, type Go, type Route } from "@/lib/route";
 import { ItemView, type ItemProps } from "./ItemView";
 import { ResizeHandle } from "./ResizeHandle";
 
@@ -97,21 +97,21 @@ export function ItemPanel({ width, onClose, onFrame, wide, ...props }: FrameProp
   );
 }
 
-export function ItemPage({ go, onFrame, wide, ...props }: FrameProps & { go: Go }) {
+export function ItemPage({ back, go, onFrame, wide, ...props }: FrameProps & { back: Route; go: Go }) {
   return (
     <div className="mx-auto flex min-h-0 w-full max-w-7xl flex-1 flex-col pt-3">
       <a
-        href="/"
+        href={hrefOf(back)}
         className="mx-5 self-start text-xs text-muted-foreground hover:underline sm:mx-7"
         onClick={(e) => {
           if (e.metaKey || e.ctrlKey || e.shiftKey) return;
           e.preventDefault();
-          go({ view: "board", item: null });
+          go(back);
         }}
       >
-        Projects / {props.meta?.name || "taskroll"}
+        Projects{(props.meta?.name || !props.meta?.hosted) && ` / ${props.meta?.name || "taskroll"}`}
       </a>
-      <ItemView {...props} controls={<Controls frame="page" wide={wide} onFrame={onFrame} />} heading={(title) => <h1 className="text-2xl leading-snug font-semibold tracking-tight">{title}</h1>} />
+      <ItemView {...props} placed controls={<Controls frame="page" wide={wide} onFrame={onFrame} />} heading={(title) => <h1 className="text-2xl leading-snug font-semibold tracking-tight">{title}</h1>} />
     </div>
   );
 }

@@ -68,7 +68,7 @@ func serverArg(args []string) (string, error) {
 	if len(args) == 1 {
 		return taskroll.ServerURL(args[0])
 	}
-	if s := serverHere(); s != "" {
+	if s := serverHere().Server; s != "" {
 		return s, nil
 	}
 	return "", errors.New("this repository names no server; give its address")
@@ -109,7 +109,7 @@ func loginCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			who, err := send(cmd.Context(), server, token, []string{"whoami"})
+			who, err := send(cmd.Context(), server, token, web.CommandRequest{Args: []string{"whoami"}})
 			if err != nil {
 				return err
 			}
@@ -227,7 +227,7 @@ func exchange(ctx context.Context, server, code, verifier string) (string, error
 	defer func() { _ = res.Body.Close() }()
 	var reply web.ExchangeReply
 	if err := json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&reply); err != nil {
-		return "", fmt.Errorf("%s answered %s, not as a taskroll server does", server, res.Status)
+		return "", fmt.Errorf("%s answered %s, not as a taskroll server does", server, clean(res.Status))
 	}
 	if reply.Error != "" || reply.Token == "" {
 		return "", fmt.Errorf("%s did not sign this machine in: %s", server, clean(reply.Error))

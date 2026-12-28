@@ -97,9 +97,12 @@ export function FilterBar({ meta, filters, count, onChange }: Props) {
       </div>
       <div className={cn("flex-wrap items-center gap-2 md:flex", open ? "flex" : "hidden")}>
         <FilterSelect label="Status" value={filters.status} options={meta.statuses.map((s) => ({ value: s, text: STATUS_NAMES[s] }))} onChange={(v) => set("status", v as Filters["status"])} />
-        <FilterSelect label="Epic" value={filters.epic} options={(meta.epics ?? []).map((e) => ({ value: e.id, text: e.title }))} onChange={(v) => set("epic", v)} />
+        <FilterSelect label="Epic" value={filters.epic} options={(meta.epics ?? []).map((e) => ({ value: e.id, text: meta.hosted && !meta.project ? `${e.title} (${e.project})` : e.title }))} onChange={(v) => set("epic", v)} />
         <FilterSelect label="Type" value={filters.type} options={list(meta.types)} onChange={(v) => set("type", v)} />
         <FilterSelect label="Label" value={filters.label} options={list(meta.labels)} onChange={(v) => set("label", v)} />
+        {((meta.components ?? []).length > 0 || filters.component) && (
+          <FilterSelect label="Component" value={filters.component} options={list(meta.components ?? [])} onChange={(v) => set("component", v)} />
+        )}
         <FilterSelect label="Size" value={filters.size} options={list(meta.sizes)} onChange={(v) => set("size", v)} />
         <Toggle on={filters.ready} onChange={(v) => set("ready", v)}>
           <Zap data-icon="inline-start" /> Ready

@@ -32,6 +32,9 @@ type MergeOptions struct {
 	// A colliding record found there unchanged is published: people have
 	// seen its ID, so it keeps it and the other side is renumbered.
 	Mainline []byte
+	// Key is the project's key in a tracker of format 2. An epic's file shows
+	// it; a collection's cannot.
+	Key string
 	// Today dates the comments a conflict leaves on its record; empty means
 	// the local date.
 	Today string
@@ -67,6 +70,8 @@ const mergeAuthor = "merge driver"
 //     cannot be merged here: the task is in a file this merge does not see.
 //     Keeping it here would put one id in two files, so the changed version
 //     stays under an id of its own (PAY-003.1 for PAY-003), as a conflict.
+//   - In a tracker of format 2 the id of its own is a free number, and so is
+//     every other id given out here.
 //   - A task moved to this epic on both sides is one task, not two that
 //     share an id. One moved to different epics is in both of their files,
 //     which only a person can settle, so it is a conflict too.
@@ -74,17 +79,27 @@ const mergeAuthor = "merge driver"
 // Records keep ours' order, and theirs' new records follow in their order.
 func Merge(base, ours, theirs []byte, opt MergeOptions) (MergeResult, error) {
 	var res MergeResult
-	b, err := Decode("base", base)
+	schema := 0
+	if opt.Key != "" {
+		schema = KeyedSchema
+	}
+	b, err := decode("base", base, schema)
 	if err != nil {
 		return res, err
 	}
-	o, err := Decode("ours", ours)
+	o, err := decode("ours", ours, schema)
 	if err != nil {
 		return res, err
 	}
-	t, err := Decode("theirs", theirs)
+	t, err := decode("theirs", theirs, schema)
 	if err != nil {
 		return res, err
+	}
+	key := opt.Key
+	for _, f := range []*File{o, t} {
+		if key == "" && f.Epic.Schema == KeyedSchema {
+			key = Prefix(f.Epic.ID)
+		}
 	}
 	baseItems, ourItems, theirItems := b.Records(), o.Records(), t.Records()
 	bm, om, tm := byID(baseItems), byID(ourItems), byID(theirItems)
@@ -104,6 +119,17 @@ func Merge(base, ours, theirs []byte, opt MergeOptions) (MergeResult, error) {
 			taken[id] = true
 		}
 	}
+	// free is an id for work both sides gave the id id.
+	var nextKeyed func() string
+	if key != "" {
+		nextKeyed = freeKeyed(key, taken, o, t)
+	}
+	free := func(id string) (string, error) {
+		if nextKeyed != nil {
+			return nextKeyed(), nil
+		}
+		return nextFree(id, taken)
+	}
 	renameOurs, renameTheirs := map[string]string{}, map[string]string{}
 	for _, it := range theirItems {
 		oi, inOurs := om[it.ID]
@@ -113,7 +139,7 @@ func Merge(base, ours, theirs []byte, opt MergeOptions) (MergeResult, error) {
 		if movedHere(oi, o.Epic.ID) && movedHere(it, o.Epic.ID) {
 			continue
 		}
-		next, err := nextFree(it.ID, taken)
+		next, err := free(it.ID)
 		if err != nil {
 			return res, err
 		}
@@ -158,7 +184,11 @@ func Merge(base, ours, theirs []byte, opt MergeOptions) (MergeResult, error) {
 	// aside keeps a changed record whose task the other side moved away.
 	aside := func(it, base Item, to, mover, changer string) Item {
 		id := it.ID
-		it.ID = asideID(id, o.Number(), taken)
+		if key != "" {
+			it.ID, _ = free(id)
+		} else {
+			it.ID = asideID(id, o.Number(), taken)
+		}
 		taken[it.ID] = true
 		what := "came here on " + changer
 		if base.ID != "" {
@@ -190,6 +220,9 @@ func Merge(base, ours, theirs []byte, opt MergeOptions) (MergeResult, error) {
 			it, differ := mergeMoved(oi, ti)
 			if len(differ) > 0 {
 				msg := "moved here on both sides and differs (" + strings.Join(differ, ", ") + "); kept ours"
+				if key != "" && oi.Type == TypeEpic {
+					msg = "both sides made an epic with this id; they are now one, with the tasks of both and the rest of ours"
+				}
 				conflict("%s: %s", oi.ID, msg)
 				note(&it, "Merge conflict: "+msg+". "+theirVersion(ti))
 			}
@@ -278,7 +311,11 @@ func movedOut(base, side Item) map[string]string {
 			known[c]--
 			continue
 		}
-		if m := movedOutNote.FindStringSubmatch(c.Body); m != nil {
+		re := movedOutNote
+		if side.Schema == KeyedSchema {
+			re = keyedOutNote
+		}
+		if m := re.FindStringSubmatch(c.Body); m != nil {
 			out[m[1]] = m[2]
 		}
 	}
@@ -287,8 +324,12 @@ func movedOut(base, side Item) map[string]string {
 
 // movedHere reports whether a task came to an epic from another.
 func movedHere(it Item, epic string) bool {
+	re := movedInNote
+	if _, _, ok := Keyed(epic); ok {
+		re = keyedInNote
+	}
 	return slices.ContainsFunc(it.Comments, func(c Comment) bool {
-		m := movedInNote.FindStringSubmatch(c.Body)
+		m := re.FindStringSubmatch(c.Body)
 		return m != nil && m[1] == epic
 	})
 }
@@ -542,6 +583,33 @@ func nextFree(id string, taken map[string]bool) (string, error) {
 		}
 	}
 	return fmt.Sprintf("%s-%03d", m[1], highest+1), nil
+}
+
+// freeKeyed gives out free ids in a tracker of format 2. Every file of it
+// takes from one counter, and a merge runs file by file, blind to what it
+// gave out in the others. So each file takes numbers no other one can: past
+// the highest, at a distance that is the epic's own number. An archived id
+// is in taken like any other.
+func freeKeyed(key string, taken map[string]bool, ours, theirs *File) func() string {
+	highest := highestKeyed(taken, key)
+	step := highest + 1 + len(Types)
+	at := highest + 1
+	switch f := ours; {
+	case f.IsEpic():
+		at += len(Types) + f.Number()
+	case theirs.IsEpic():
+		at += len(Types) + theirs.Number()
+	default: // a collection holds one type
+		for _, it := range slices.Concat(ours.Items, theirs.Items) {
+			at += slices.Index(Types, it.Type)
+			break
+		}
+	}
+	return func() string {
+		id := fmt.Sprintf("%s-%d", key, at)
+		at += step
+		return id
+	}
 }
 
 func renameRefs(it Item, renamed map[string]string) Item {

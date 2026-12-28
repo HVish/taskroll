@@ -16,11 +16,28 @@ type Index struct {
 	external map[string]bool
 	// dependents is the reverse of Depends, resolved to IDs.
 	dependents map[string][]string
+
+	// The rest is for ids made of a project's key, where a reference can lead
+	// to an epic, to another project and to a former id.
+	keyed bool
+	epics map[string]*File
+	links Links
 }
 
 // NewIndex builds the index. external may be nil.
 func NewIndex(files []*File, external map[string]bool) *Index {
-	x := &Index{Files: files, byID: map[string]Item{}, epic: map[string]string{}, known: map[string]bool{}, external: external, dependents: map[string][]string{}}
+	return newIndex(files, external, false, Links{})
+}
+
+// LinkedIndex indexes files whose ids are made of a project's key, of one
+// project or several, with what links them to the items that are not there.
+func LinkedIndex(files []*File, links Links) *Index {
+	return newIndex(files, nil, true, links)
+}
+
+func newIndex(files []*File, external map[string]bool, keyed bool, links Links) *Index {
+	x := &Index{Files: files, byID: map[string]Item{}, epic: map[string]string{}, known: map[string]bool{}, external: external, dependents: map[string][]string{},
+		keyed: keyed, epics: map[string]*File{}, links: links}
 	for id := range external {
 		if p := Prefix(id); p != "" {
 			x.known[p] = true
@@ -35,25 +52,96 @@ func NewIndex(files []*File, external map[string]bool) *Index {
 			}
 		}
 	}
+	if keyed {
+		for _, f := range files {
+			if f.IsEpic() {
+				x.epics[f.Epic.ID] = f
+			}
+			for _, it := range f.Records() {
+				x.known[Prefix(it.ID)] = true
+			}
+		}
+	}
 	for _, f := range files {
 		for _, it := range f.Items {
-			ids, _ := RefIDs(it.Depends, x.known)
-			for _, d := range ids {
+			for _, d := range x.waitsFor(it) {
 				x.dependents[d] = append(x.dependents[d], it.ID)
 			}
 		}
 	}
+	for id, more := range links.Dependents {
+		x.dependents[id] = append(x.dependents[id], more...)
+	}
 	return x
 }
 
-// Get returns an item by id.
+// waitsFor is the items an item depends on.
+func (x *Index) waitsFor(it Item) []string {
+	if !x.keyed {
+		ids, _ := RefIDs(it.Depends, x.known)
+		return ids
+	}
+	var ids []string
+	for _, ref := range it.Depends {
+		if l, ok := x.lead(ref); ok && !slices.Contains(ids, l.ID) {
+			ids = append(ids, l.ID)
+		}
+	}
+	return ids
+}
+
+// lead is the item a reference leads to where ids are made of a project's
+// key. An id of a project here that nobody can find counts as open work, as
+// in Blockers; anything else is a condition in words.
+func (x *Index) lead(ref string) (Link, bool) {
+	id, ok := KeyedRef(ref)
+	if !ok {
+		return Link{}, false
+	}
+	if it, ok := x.byID[id]; ok {
+		return Link{id, it.Open()}, true
+	}
+	if f, ok := x.epics[id]; ok {
+		return Link{id, f.EpicOpen()}, true
+	}
+	if l, ok := x.links.Items[id]; ok {
+		return l, true
+	}
+	return Link{id, true}, x.known[Prefix(id)]
+}
+
+// EpicOpen reports whether an epic still owes work: it is not archived, and
+// has open tasks or none that is done.
+func (f *File) EpicOpen() bool {
+	if f.Epic.Archived != "" {
+		return false
+	}
+	done := false
+	for _, it := range f.Items {
+		if it.Open() {
+			return true
+		}
+		done = done || it.Status == StatusDone
+	}
+	return !done
+}
+
+// Get returns an item by id. Where an epic is numbered like any item, it is
+// one of them.
 func (x *Index) Get(id string) (Item, bool) {
 	if it, ok := x.byID[id]; ok {
 		return it, true
 	}
-	it, ok := x.byID[strings.ToUpper(id)]
+	id = strings.ToUpper(id)
+	if f, ok := x.epics[id]; ok {
+		return f.Epic, true
+	}
+	it, ok := x.byID[id]
 	return it, ok
 }
+
+// Former returns the ids an item had before it moved from another project.
+func (x *Index) Former(id string) []string { return x.links.Former[id] }
 
 // EpicOf returns the epic id an item belongs to.
 func (x *Index) EpicOf(id string) string { return x.epic[id] }
@@ -63,6 +151,12 @@ func (x *Index) Dependents(id string) []string { return x.dependents[id] }
 
 // Ref returns the item a reference names, if it names one there is.
 func (x *Index) Ref(ref string) (string, bool) {
+	if x.keyed {
+		l, ok := x.lead(ref)
+		_, linked := x.links.Items[l.ID]
+		_, here := x.Get(l.ID)
+		return l.ID, ok && (here || linked)
+	}
 	ids, _ := RefIDs([]string{ref}, x.known)
 	if len(ids) == 0 {
 		return "", false
@@ -75,6 +169,19 @@ func (x *Index) Ref(ref string) (string, bool) {
 // nobody can find counts, since treating it as met would hide a tracker bug)
 // and prose conditions, which only a person can clear.
 func (x *Index) Blockers(it Item) (ids, prose []string) {
+	if x.keyed {
+		for _, ref := range it.Depends {
+			if l, ok := x.lead(ref); !ok {
+				prose = append(prose, ref)
+			} else if l.Open && !slices.Contains(ids, l.ID) {
+				ids = append(ids, l.ID)
+			}
+		}
+		if x.links.Unseen[it.ID] {
+			prose = append(prose, unseenBlocker)
+		}
+		return ids, prose
+	}
 	refs, prose := RefIDs(it.Depends, x.known)
 	for _, id := range refs {
 		if dep, ok := x.byID[id]; ok {
@@ -91,6 +198,9 @@ func (x *Index) Blockers(it Item) (ids, prose []string) {
 	return ids, prose
 }
 
+// unseenBlocker stands for work the reader may not see.
+const unseenBlocker = "work you cannot see"
+
 // Ready reports an open, not-yet-started item with nothing blocking it.
 func (x *Index) Ready(it Item) bool {
 	if it.Status != StatusTodo {
@@ -103,17 +213,19 @@ func (x *Index) Ready(it Item) bool {
 // Filter selects items. Empty fields match everything; a list matches when
 // the item has any of its values.
 type Filter struct {
-	Types     []string
-	Statuses  []string
-	Epics     []string // epic id, or a prefix such as "epic-3" or "epic-3-attendance"
-	Labels    []string // the item must carry every one
-	Sizes     []string
-	Fields    map[string]string
-	Ready     bool
-	Blocked   bool
-	DependsOn string
-	Text      string // case-insensitive substring of id, title, notes or description
-	All       bool   // include done and dropped; otherwise open items only
+	Types    []string
+	Statuses []string
+	Epics    []string // epic id, or a prefix such as "epic-3" or "epic-3-attendance"
+	Labels   []string // the item must carry every one
+	// Components match a task's component.
+	Components []string
+	Sizes      []string
+	Fields     map[string]string
+	Ready      bool
+	Blocked    bool
+	DependsOn  string
+	Text       string // case-insensitive substring of id, title, notes or description
+	All        bool   // include done and dropped; otherwise open items only
 }
 
 // List returns the matching items in file order.
@@ -143,6 +255,9 @@ func (x *Index) match(it Item, epic string, f Filter) bool {
 		return false
 	}
 	if len(f.Epics) > 0 && !slices.ContainsFunc(f.Epics, func(e string) bool {
+		if _, _, keyed := Keyed(epic); keyed && strings.EqualFold(epic, e) {
+			return true
+		}
 		return epic == e || strings.HasPrefix(epic, e+"-")
 	}) {
 		return false
@@ -151,6 +266,9 @@ func (x *Index) match(it Item, epic string, f Filter) bool {
 		if !it.HasLabel(l) {
 			return false
 		}
+	}
+	if len(f.Components) > 0 && !slices.Contains(f.Components, it.Component) {
+		return false
 	}
 	for k, v := range f.Fields {
 		if !strings.EqualFold(it.Fields[k], v) {
@@ -167,13 +285,12 @@ func (x *Index) match(it Item, epic string, f Filter) bool {
 		}
 	}
 	if f.DependsOn != "" {
-		ids, _ := RefIDs(it.Depends, x.known)
-		if !slices.Contains(ids, strings.ToUpper(f.DependsOn)) {
+		if !slices.Contains(x.waitsFor(it), strings.ToUpper(f.DependsOn)) {
 			return false
 		}
 	}
 	if f.Text != "" {
-		hay := strings.ToLower(strings.Join(append([]string{it.ID, it.Title, it.Description}, it.Notes...), " "))
+		hay := strings.ToLower(strings.Join(slices.Concat([]string{it.ID, it.Title, it.Description}, it.Notes, x.Former(it.ID)), " "))
 		if !strings.Contains(hay, strings.ToLower(f.Text)) {
 			return false
 		}

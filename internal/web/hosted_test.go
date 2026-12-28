@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,8 +37,9 @@ func hosted(t *testing.T) *hostedFixture {
 	srv := httptest.NewUnstartedServer(nil)
 	f.url = "http://" + srv.Listener.Addr().String()
 	h, err := NewHosted(HostedConfig{URL: f.url, Issuer: p.URL, ClientID: "taskroll-client", ClientSecret: "s3cret", Accounts: []string{"7"},
-		State: f.data, Open: local.Open, Run: func(actor string, args []string) (string, bool, error) {
-			return actor + ": " + strings.Join(args, " "), args[0] != "list", nil
+		State: f.data, Projects: func(string) Projects { return local.projects(session{}) }, Check: func() error { return nil },
+		Run: func(_, actor string, req CommandRequest) (Ran, error) {
+			return Ran{Output: actor + ": " + strings.Join(req.Args, " "), Write: req.Args[0] != "list"}, nil
 		}})
 	if err != nil {
 		t.Fatal(err)
@@ -418,6 +420,74 @@ func TestHostedApproval(t *testing.T) {
 	}
 	if status, _ := post(t, c, f.url+"/api/approve", `{}`, nil); status != http.StatusForbidden {
 		t.Errorf("an approval from another site: %d", status)
+	}
+}
+
+// One account cannot take the places of the others.
+func TestHostedApprovalsPerAccount(t *testing.T) {
+	f := hosted(t)
+	c := browser(t)
+	_, page, _ := get(t, c, f.url+"/")
+	write := map[string]string{"X-Taskroll-Token": csrfOf(page), "Origin": f.url}
+	body := `{"port":40000,"state":"0123456789abcdef","challenge":"` + strings.Repeat("a", 43) + `","name":"x"}`
+	for i := range maxPending + 1 {
+		want := http.StatusOK
+		if i == maxPending {
+			want = http.StatusTooManyRequests
+		}
+		if status, got := post(t, c, f.url+"/api/approve", body, write); status != want {
+			t.Errorf("approval %d: %d %s", i+1, status, got)
+		}
+	}
+	f.h.mu.Lock()
+	f.h.now = func() time.Time { return time.Now().Add(approvalLife + time.Second) }
+	f.h.mu.Unlock()
+	if status, got := post(t, c, f.url+"/api/approve", body, write); status != http.StatusOK {
+		t.Errorf("once the first are over: %d %s", status, got)
+	}
+}
+
+// However many answers come in, the provider is asked about a few at a time.
+func TestHostedAsksTheProviderInTurn(t *testing.T) {
+	f := hosted(t)
+	c := browser(t)
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := c.Get(f.url + "/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	at, _ := url.Parse(res.Header.Get("Location"))
+	f.Asked = at.Query()
+	var now, most atomic.Int32
+	f.Tamper = func(map[string]any) {
+		n := now.Add(1)
+		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+		}
+		time.Sleep(50 * time.Millisecond)
+		now.Add(-1)
+	}
+	var wg sync.WaitGroup
+	for range 3 * maxAsking {
+		wg.Go(func() {
+			r, _ := http.NewRequest(http.MethodGet, f.url+CallbackPath+"?code=c&state="+url.QueryEscape(at.Query().Get("state")), nil)
+			for _, k := range res.Cookies() {
+				r.AddCookie(k)
+			}
+			res, err := http.DefaultTransport.RoundTrip(r)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = res.Body.Close()
+			if res.StatusCode != http.StatusSeeOther {
+				t.Errorf("%d", res.StatusCode)
+			}
+		})
+	}
+	wg.Wait()
+	if n := most.Load(); n > maxAsking {
+		t.Errorf("the provider was asked about %d at once", n)
 	}
 }
 

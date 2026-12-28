@@ -26,6 +26,10 @@ type Store struct {
 	Render func() error
 	// Records, when set, holds the records instead of files in Dir.
 	Records Records
+
+	// next gives out the next id in a tracker of format 2 in Dir.
+	next  func(files []*File) (string, error)
+	keyed bool // the ids are a project's key and a number
 }
 
 func (s *Store) now() time.Time {
@@ -44,13 +48,18 @@ func (s *Store) Today() string { return s.now().Format("2006-01-02") }
 // Mutate runs fn over every file under the lock. fn returns the files it
 // changed or created; they are checked together with the rest and saved.
 func (s *Store) Mutate(fn func(files []*File) ([]*File, error)) error {
+	return s.mutate(func(w *Writing) ([]*File, error) { return fn(w.Files) })
+}
+
+// mutate is Mutate for a change that needs an id, or names another item.
+func (s *Store) mutate(fn func(w *Writing) ([]*File, error)) error {
 	if s.Records != nil {
-		return s.Records.Write(func(files []*File) (Change, error) {
-			changed, err := fn(files)
+		return s.Records.Write(func(w *Writing) (Change, error) {
+			changed, err := fn(w)
 			if err != nil {
 				return Change{}, err
 			}
-			return Change{Files: changed}, withChanged(files, changed)
+			return Change{Files: changed}, withChanged(w.Files, changed)
 		})
 	}
 	unlock, err := Lock(s.Dir)
@@ -62,7 +71,7 @@ func (s *Store) Mutate(fn func(files []*File) ([]*File, error)) error {
 	if err != nil {
 		return err
 	}
-	changed, err := fn(files)
+	changed, err := fn(&Writing{Files: files, Next: func() (string, error) { return s.next(files) }})
 	if err != nil {
 		return err
 	}
@@ -105,7 +114,7 @@ func (s *Store) Update(id string, change func(it *Item) error) (Item, error) {
 func (s *Store) editable(files []*File, id string) (*File, *Item, error) {
 	f, i, ok := Find(files, id)
 	if !ok {
-		return nil, nil, fmt.Errorf("no item %s", id)
+		return nil, nil, &NoItemError{id}
 	}
 	if f.Epic.Archived != "" {
 		return nil, nil, fmt.Errorf("%s is archived at %s and no longer changes", f.Epic.ID, f.Epic.Archived)
@@ -120,6 +129,19 @@ func (s *Store) editable(files []*File, id string) (*File, *Item, error) {
 		}
 	}
 	return f, it, nil
+}
+
+// NoItemError means nothing is called ID, as far as whoever asks may know.
+type NoItemError struct{ ID string }
+
+func (e *NoItemError) Error() string { return "no item " + e.ID }
+
+// ArchivedError means the item ID was archived: its id stays spent, and what is
+// left of it is its line in the archive.
+type ArchivedError struct{ ID string }
+
+func (e *ArchivedError) Error() string {
+	return e.ID + " is archived; its text is in the project's archive, which an export holds"
 }
 
 // SetStatus moves an item through the workflow. Reaching done stamps the
@@ -161,6 +183,11 @@ func (s *Store) Comment(id, body string) (Item, error) {
 	body = strings.TrimSpace(body)
 	if body == "" {
 		return Item{}, fmt.Errorf("a comment needs a body")
+	}
+	if s.keyed {
+		if err := checkTyped(body); err != nil {
+			return Item{}, err
+		}
 	}
 	return s.Update(id, func(it *Item) error {
 		it.Comments = append(it.Comments, Comment{Date: s.Today(), Author: s.Actor, Body: body})

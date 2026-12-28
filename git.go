@@ -26,6 +26,19 @@ var idToken = regexp.MustCompile(`\b[A-Za-z]+-[0-9]{3}(?:\.[0-9]+)?\b`)
 //
 // Outside a git repository it returns nothing: there are no other branches.
 func ElsewhereIDs(trackerDir string) (map[string]bool, error) {
+	return elsewhereIDs(trackerDir, `[A-Za-z]+-[0-9]{3}(\.[0-9]+)?`, idsIn)
+}
+
+// idsIn finds every series id in text.
+func idsIn(text string, add func(id string)) {
+	for _, id := range idToken.FindAllString(text, -1) {
+		add(id)
+	}
+}
+
+// elsewhereIDs is ElsewhereIDs for the ids find finds in a file, whose lines
+// git selects with pattern.
+func elsewhereIDs(trackerDir, pattern string, find func(text string, add func(id string))) (map[string]bool, error) {
 	ids := map[string]bool{}
 	abs, err := filepath.Abs(trackerDir)
 	if err != nil {
@@ -58,15 +71,13 @@ func ElsewhereIDs(trackerDir string) (map[string]bool, error) {
 		}
 	}
 	if len(names) > 0 {
-		args := append([]string{"grep", "-h", "-o", "-I", "-E", `[A-Za-z]+-[0-9]{3}(\.[0-9]+)?`}, names...)
+		args := append([]string{"grep", "-h", "-o", "-I", "-E", pattern}, names...)
 		args = append(args, "--", filepath.ToSlash(rel))
 		found, err := gitGrep(top, args...)
 		if err != nil {
 			return nil, err
 		}
-		for _, id := range idToken.FindAllString(found, -1) {
-			ids[id] = true
-		}
+		find(found, func(id string) { ids[id] = true })
 	}
 
 	wts, err := git(abs, "worktree", "list", "--porcelain")
@@ -85,7 +96,7 @@ func ElsewhereIDs(trackerDir string) (map[string]bool, error) {
 		if path == top {
 			continue
 		}
-		if err := scanIDs(filepath.Join(path, rel), ids); err != nil {
+		if err := scanIDs(filepath.Join(path, rel), find, ids); err != nil {
 			return nil, err
 		}
 	}
@@ -94,7 +105,7 @@ func ElsewhereIDs(trackerDir string) (map[string]bool, error) {
 
 // scanIDs adds the IDs in a tracker directory's JSONL and markdown files. A
 // worktree that does not have the directory (an older branch) adds nothing.
-func scanIDs(dir string, ids map[string]bool) error {
+func scanIDs(dir string, find func(text string, add func(id string)), ids map[string]bool) error {
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -106,9 +117,7 @@ func scanIDs(dir string, ids map[string]bool) error {
 		if err != nil {
 			return err
 		}
-		for _, id := range idToken.FindAllString(string(raw), -1) {
-			ids[id] = true
-		}
+		find(string(raw), func(id string) { ids[id] = true })
 		return nil
 	})
 	if os.IsNotExist(err) {

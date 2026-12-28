@@ -15,8 +15,15 @@ import (
 // byte for byte as format 1 always has, so upgrading taskroll leaves it
 // untouched. testdata/format-1 is frozen. Never regenerate it: a change that
 // would alter it is a new format, with its own fixture beside this one.
-func TestFormat1RendersUnchanged(t *testing.T) {
-	src := filepath.Join("testdata", "format-1")
+func TestFormat1RendersUnchanged(t *testing.T) { rendersUnchanged(t, Format{1, 0}) }
+
+// testdata/format-2 is as frozen: what a server exported, with an archived
+// epic, a task that came from another project and one that went to it.
+func TestFormat2RendersUnchanged(t *testing.T) { rendersUnchanged(t, Format{2, 0}) }
+
+func rendersUnchanged(t *testing.T, format Format) {
+	t.Helper()
+	src := filepath.Join("testdata", fmt.Sprintf("format-%d", format.Major))
 	dir := t.TempDir()
 	want := map[string][]byte{}
 	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
@@ -41,14 +48,14 @@ func TestFormat1RendersUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Settings.Version() != (Format{1, 0}) {
-		t.Fatalf("a settings file without a format is format 1.0, got %s", p.Settings.Version())
+	if p.Settings.Version() != format {
+		t.Fatalf("want format %s (1.0 for a settings file without one), got %s", format, p.Settings.Version())
 	}
 	// Every write re-encodes the whole file, so the records must encode
 	// back to the bytes they were read from, or the next write to a file
 	// rewrites every line of it.
 	for rel, raw := range want {
-		if !strings.HasSuffix(rel, ".jsonl") {
+		if !strings.HasSuffix(rel, ".jsonl") || filepath.Dir(rel) != "data" {
 			continue
 		}
 		f, err := Decode(rel, raw)
@@ -60,7 +67,7 @@ func TestFormat1RendersUnchanged(t *testing.T) {
 			t.Fatal(err)
 		}
 		if string(got) != string(raw) {
-			t.Errorf("%s: format 1 records encode differently\ngot:\n%s\nwant:\n%s", rel, got, raw)
+			t.Errorf("%s: format %d records encode differently\ngot:\n%s\nwant:\n%s", rel, format.Major, got, raw)
 		}
 	}
 	// Delete the generated files first, so a view that renders differently
@@ -86,9 +93,9 @@ func TestFormat1RendersUnchanged(t *testing.T) {
 			return err
 		}
 		if w, ok := want[rel]; !ok {
-			t.Errorf("%s: rendered, but format 1 has no such file", rel)
+			t.Errorf("%s: rendered, but format %d has no such file", rel, format.Major)
 		} else if string(got) != string(w) {
-			t.Errorf("%s: format 1 output changed\ngot:\n%s\nwant:\n%s", rel, got, w)
+			t.Errorf("%s: format %d output changed\ngot:\n%s\nwant:\n%s", rel, format.Major, got, w)
 		}
 		delete(want, rel)
 		return nil
@@ -97,7 +104,7 @@ func TestFormat1RendersUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	for rel := range want {
-		t.Errorf("%s: format 1 renders it, this build did not", rel)
+		t.Errorf("%s: format %d renders it, this build did not", rel, format.Major)
 	}
 }
 
@@ -107,16 +114,19 @@ func TestFormat1RendersUnchanged(t *testing.T) {
 // writes; bumping SchemaVersion without a new major fails here (a minor only
 // adds settings, so it cannot carry a record change).
 func TestEachRecordSchemaHasItsOwnFormat(t *testing.T) {
-	schemaOf := map[int]int{1: 1}
+	schemaOf := map[int]int{1: 1, 2: 2}
 	if schemaOf[FormatMajor] != SchemaVersion {
 		t.Fatalf("format %d writes record schema %d, but SchemaVersion is %d: a new record schema is a new format", FormatMajor, schemaOf[FormatMajor], SchemaVersion)
 	}
-	for f := 2; f <= FormatMajor; f++ {
+	if schemaOf[KeyedMajor] != KeyedSchema {
+		t.Fatalf("format %d writes record schema %d, but KeyedSchema is %d", KeyedMajor, schemaOf[KeyedMajor], KeyedSchema)
+	}
+	for f := 2; f <= KeyedMajor; f++ {
 		if schemaOf[f] < schemaOf[f-1] {
 			t.Fatalf("format %d writes record schema %d, older than format %d's", f, schemaOf[f], f-1)
 		}
 	}
-	for f := 1; f <= FormatMajor; f++ {
+	for f := 1; f <= KeyedMajor; f++ {
 		if _, err := os.Stat(filepath.Join("testdata", fmt.Sprintf("format-%d", f), SettingsFile)); err != nil {
 			t.Errorf("format %d has no frozen fixture: %v", f, err)
 		}
@@ -126,13 +136,13 @@ func TestEachRecordSchemaHasItsOwnFormat(t *testing.T) {
 func TestNewerFormatAsksForAnUpgrade(t *testing.T) {
 	dir := t.TempDir()
 	// The newer format also adds a key: the format is what gets reported.
-	if err := os.WriteFile(filepath.Join(dir, SettingsFile), []byte(`{"format": 2, "colour": "teal"}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, SettingsFile), []byte(`{"format": 3, "colour": "teal"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	_, err := LoadSettings(dir)
 	var newer *NewerError
-	if !errors.As(err, &newer) || newer.Have != 2 || newer.What != "format" {
-		t.Fatalf("want a NewerError for format 2, got %v", err)
+	if !errors.As(err, &newer) || newer.Have != 3 || newer.What != "format" {
+		t.Fatalf("want a NewerError for format 3, got %v", err)
 	}
 	if !strings.Contains(err.Error(), UpgradeCommand) {
 		t.Fatalf("the error must say how to upgrade: %v", err)
@@ -140,10 +150,10 @@ func TestNewerFormatAsksForAnUpgrade(t *testing.T) {
 }
 
 func TestNewerRecordSchemaAsksForAnUpgrade(t *testing.T) {
-	_, err := Decode("epic-0-x.jsonl", []byte(`{"id":"epic-0-x","type":"epic","schema":2,"title":"X","owner":"someone"}`+"\n"))
+	_, err := Decode("epic-0-x.jsonl", []byte(`{"id":"epic-0-x","type":"epic","schema":3,"title":"X","owner":"someone"}`+"\n"))
 	var newer *NewerError
-	if !errors.As(err, &newer) || newer.Have != 2 || newer.What != "record schema" {
-		t.Fatalf("want a NewerError for schema 2, got %v", err)
+	if !errors.As(err, &newer) || newer.Have != 3 || newer.What != "record schema" {
+		t.Fatalf("want a NewerError for schema 3, got %v", err)
 	}
 }
 

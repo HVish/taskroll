@@ -26,6 +26,10 @@ type Config struct {
 	// repository. A tracker has one home: a config names a dir or a server,
 	// never both.
 	Server string `json:"server,omitempty"`
+	// Project is the key of the project on the server this repository adds
+	// to, and Component the part of that project it is: a new task gets it.
+	Project   string `json:"project,omitempty"`
+	Component string `json:"component,omitempty"`
 }
 
 // ErrNoConfig means no ConfigFile was found above the start directory.
@@ -47,6 +51,7 @@ func FindConfig(start string) (root string, cfg Config, err error) {
 			if err := cfg.validate(); err != nil {
 				return "", cfg, fmt.Errorf("%s: %w", filepath.Join(dir, ConfigFile), err)
 			}
+			cfg.Project = ProjectKey(cfg.Project)
 			return dir, cfg, nil
 		}
 		if !os.IsNotExist(err) {
@@ -65,8 +70,19 @@ func (c Config) validate() error {
 		if c.Dir != "" {
 			return errors.New("give dir or server, not both: a tracker has one home")
 		}
+		if c.Project != "" {
+			if err := CheckKey(ProjectKey(c.Project)); err != nil {
+				return err
+			}
+		}
+		if c.Component != "" && !labelShape.MatchString(c.Component) {
+			return fmt.Errorf("component %q is not lower-case words joined by hyphens", c.Component)
+		}
 		_, err := ServerURL(c.Server)
 		return err
+	}
+	if c.Project != "" || c.Component != "" {
+		return errors.New("project and component are for a tracker on a server; this one is in the repository")
 	}
 	d := filepath.ToSlash(filepath.Clean(c.Dir))
 	if c.Dir == "" || filepath.IsAbs(c.Dir) || d == "." || strings.HasPrefix(d, "../") || d == ".." {
@@ -102,17 +118,21 @@ func ServerURL(raw string) (string, error) {
 }
 
 // InitServer writes a config at root that names the server holding the
-// tracker. It refuses to overwrite an existing config.
-func InitServer(root, server string) error {
-	origin, err := ServerURL(server)
+// tracker, and its project there. It refuses to overwrite an existing config.
+func InitServer(root string, cfg Config) error {
+	if err := cfg.validate(); err != nil {
+		return err
+	}
+	origin, err := ServerURL(cfg.Server)
 	if err != nil {
 		return err
 	}
+	cfg.Server, cfg.Project = origin, ProjectKey(cfg.Project)
 	path := filepath.Join(root, ConfigFile)
 	if _, err := os.Stat(path); err == nil {
 		return fmt.Errorf("%s already exists", path)
 	}
-	raw, err := json.MarshalIndent(Config{Server: origin}, "", "  ")
+	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}

@@ -9,8 +9,10 @@ package taskroll
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -20,6 +22,8 @@ import (
 // know, because a silently dropped field is lost on the next write.
 // Collection records carry no schema, so a new schema is always a new
 // FormatMajor as well.
+//
+// A tracker with a project's key writes KeyedSchema instead.
 const SchemaVersion = 1
 
 // Item types.
@@ -71,7 +75,10 @@ type Item struct {
 	Notes  []string          `json:"notes,omitempty"`
 	Fields map[string]string `json:"fields,omitempty"` // project-defined, e.g. phase, track
 	Labels []string          `json:"labels,omitempty"`
-	Done   string            `json:"done,omitempty"` // YYYY-MM-DD the work shipped (the PR merge date)
+	// Component is the part of the project a task is about, such as the
+	// repository it is done in. Record schema 2.
+	Component string `json:"component,omitempty"`
+	Done      string `json:"done,omitempty"` // YYYY-MM-DD the work shipped (the PR merge date)
 
 	// Audit trail. Done is the date the work shipped and may be backdated to
 	// a merge; ClosedAt is when the record was closed. Velocity reads the
@@ -105,14 +112,42 @@ var (
 	idShape    = regexp.MustCompile(`^[A-Za-z]+-[0-9]{3}(?:\.[0-9]+)?$`)
 	slugID     = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 	epicID     = regexp.MustCompile(`^epic-[0-9]+-[a-z0-9]+(?:-[a-z0-9]+)*$`)
+	keyShape   = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
+	keyedID    = regexp.MustCompile(`^` + keyedPattern + `$`)
 	dayShape   = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 	labelShape = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 	fieldKey   = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 )
 
+// keyedPattern is an id made of a project's key and a number. The number is
+// plain decimal, and short enough for every reader of JSON to hold exactly.
+const keyedPattern = `[A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,14}`
+
+// AllProjects is what every project together is called, in place of a key.
+const AllProjects = "ALL"
+
+// ProjectKey is a project's key as it is stored, from one that somebody typed:
+// its case never matters. It need not be a good one; see CheckKey.
+func ProjectKey(typed string) string { return strings.ToUpper(strings.TrimSpace(typed)) }
+
+// CheckKey says whether key, as stored, can name a project.
+func CheckKey(key string) error {
+	if !keyShape.MatchString(key) {
+		return fmt.Errorf("project key %q must be 2 to 10 capital letters and digits, starting with a letter, e.g. SHOP", key)
+	}
+	if key == AllProjects {
+		return fmt.Errorf("project key %s stands for every project; choose another", AllProjects)
+	}
+	return nil
+}
+
 // Validate checks one record on its own. Cross-record rules (duplicate IDs,
 // references) are Check's job.
-func (it Item) Validate() error {
+func (it Item) Validate() error { return it.validate(0) }
+
+// validate is Validate for a record of the given schema. Only an epic's
+// record says its own; for another, 0 is either.
+func (it Item) validate(schema int) error {
 	fail := func(format string, a ...any) error {
 		return fmt.Errorf("%s: %s", it.ID, fmt.Sprintf(format, a...))
 	}
@@ -127,18 +162,39 @@ func (it Item) Validate() error {
 			return fail("title and size note are one line")
 		}
 	}
+	if it.Component != "" {
+		switch {
+		case schema == SchemaVersion || !keyedID.MatchString(it.ID):
+			return fail("a component needs a tracker of format %s, such as a server's project", KeyedFormat)
+		case it.Type != TypeTask && it.Type != TypeBug:
+			return fail("only a task has a component")
+		case !labelShape.MatchString(it.Component):
+			return fail("component %q is not lower-case words joined by hyphens", it.Component)
+		}
+	}
 	if it.Type == TypeEpic {
-		if !epicID.MatchString(it.ID) {
+		if it.Schema == KeyedSchema {
+			if !keyedID.MatchString(it.ID) {
+				return fail("an epic id is KEY-N, such as SHOP-12, in record schema %d", KeyedSchema)
+			}
+		} else if !epicID.MatchString(it.ID) {
 			return fail("an epic id is epic-N-slug")
 		}
-		if it.Schema == 0 || it.Schema > SchemaVersion {
-			return fail("schema %d; this build reads up to %d", it.Schema, SchemaVersion)
+		if it.Schema == 0 || it.Schema > KeyedSchema {
+			return fail("schema %d; this build reads up to %d", it.Schema, KeyedSchema)
+		}
+		if schema != 0 && it.Schema != schema {
+			return fail("record schema %d, in a tracker of record schema %d", it.Schema, schema)
 		}
 		return nil
 	}
 	// A slug id is for items that deliberately have no number, such as
 	// a watch list: a number implies an owner and a due date.
-	if !idShape.MatchString(it.ID) && !slugID.MatchString(it.ID) {
+	plain, keyed := idShape.MatchString(it.ID) || slugID.MatchString(it.ID), keyedID.MatchString(it.ID)
+	if schema == KeyedSchema && !keyed {
+		return fail("id is not KEY-N, such as SHOP-12")
+	}
+	if !plain && (!keyed || schema == SchemaVersion) {
 		return fail("id is not PREFIX-NNN or a lower-case slug")
 	}
 	if !slices.Contains(Statuses, it.Status) {
@@ -229,14 +285,75 @@ func RefIDs(refs []string, known map[string]bool) (ids, prose []string) {
 	return ids, prose
 }
 
-// Numbered reports whether id is in a numbered series rather than a slug.
-func Numbered(id string) bool { return idShape.MatchString(id) }
+// Numbered reports whether id is numbered, in a series or by a project's
+// key, rather than a slug.
+func Numbered(id string) bool { return idShape.MatchString(id) || keyedID.MatchString(id) }
+
+// Keyed splits an id made of a project's key and a number.
+func Keyed(id string) (key string, n int, ok bool) {
+	if !keyedID.MatchString(id) {
+		return "", 0, false
+	}
+	key, num, _ := strings.Cut(id, "-")
+	n, err := strconv.Atoi(num)
+	return key, n, err == nil
+}
+
+// keyedRef is an entry of depends or closes that names an item by a
+// project's key and a number: the id, and any words after it.
+var keyedRef = regexp.MustCompile(`^(` + keyedPattern + `)(?:$|[ ,;:(/.])`)
+
+// KeyedRef is the id a reference leads with, where ids are made of a
+// project's key.
+func KeyedRef(ref string) (string, bool) {
+	if m := keyedRef.FindStringSubmatch(strings.TrimSuffix(strings.TrimSpace(ref), ".")); m != nil {
+		return m[1], true
+	}
+	return "", false
+}
+
+// typedRef is keyedRef in any case, as somebody types it.
+var typedRef = regexp.MustCompile(`(?i)` + keyedRef.String())
+
+// upperRef spells the id a reference leads with as ids are stored. The words
+// after it stay as they are typed.
+func upperRef(ref string) string { return typedRef.ReplaceAllStringFunc(ref, strings.ToUpper) }
+
+// MapText returns a copy of the item with every place that can hold words
+// rewritten: text by text, and what it depends on and closes by ref. The id,
+// and what only ever holds a value of its own kind, stay. TestMapText fails
+// for a field that is neither.
+func (it Item) MapText(text, ref func(string) string) Item {
+	each := func(in []string, fn func(string) string) []string {
+		out := slices.Clone(in)
+		for i, s := range out {
+			out[i] = fn(s)
+		}
+		return out
+	}
+	for _, s := range []*string{&it.Title, &it.SizeNote, &it.Intro, &it.Outro, &it.Description} {
+		*s = text(*s)
+	}
+	it.Depends, it.Closes, it.Notes = each(it.Depends, ref), each(it.Closes, ref), each(it.Notes, text)
+	it.Fields = maps.Clone(it.Fields)
+	for k, v := range it.Fields {
+		it.Fields[k] = text(v)
+	}
+	it.Comments = slices.Clone(it.Comments)
+	for i := range it.Comments {
+		it.Comments[i].Body = text(it.Comments[i].Body)
+	}
+	return it
+}
 
 // Prefix returns the ID series of an item ID: "SEC" for "SEC-011", and ""
 // for a slug.
 func Prefix(id string) string {
 	if !Numbered(id) {
 		return ""
+	}
+	if key, _, ok := Keyed(id); ok {
+		return key
 	}
 	if m := leadingRef.FindStringSubmatch(id); m != nil {
 		return m[1]

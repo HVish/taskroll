@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 // from the epic's number, so it stays when other epics come and go.
 const HUES = 12; // as many as index.css has
 
-const epicHue = (id: string) => Number(/^epic-(\d+)/.exec(id)?.[1] ?? 0) % HUES;
+const epicHue = (id: string) => Number(/^(?:epic|[A-Z][A-Z0-9]+)-(\d+)/.exec(id)?.[1] ?? 0) % HUES;
 
 const Titles = createContext<Map<string, string>>(new Map());
 

@@ -1,22 +1,24 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
-import { api, type Meta, type Row, type Status } from "@/lib/api";
+import { ALL, ApiError, api, type Meta, type Row, type Status } from "@/lib/api";
 import { EpicTitles } from "@/lib/epics";
-import { useChoice, useWidth } from "@/lib/prefs";
-import { useRoute, type Go, type View } from "@/lib/route";
+import { readPref, useChoice, useWidth, writePref } from "@/lib/prefs";
+import { NO_FILTERS, boardOf, isAll, useRoute, type Go, type View } from "@/lib/route";
 import { STATUS_NAMES, recentlyDone } from "@/lib/status";
 import { cn } from "@/lib/utils";
 import { AppSidebar } from "@/components/AppSidebar";
 import { Board } from "@/components/Board";
-import { EpicsView } from "@/components/EpicsView";
+import { EpicsView, NoEpics } from "@/components/EpicsView";
 import { FilterBar } from "@/components/FilterBar";
 import { FRAMES, ItemDialog, ItemPage, ItemPanel, type Frame } from "@/components/ItemFrames";
 import { ItemTable } from "@/components/ItemTable";
 import { NewTaskDialog } from "@/components/NewTaskDialog";
+import { EpicDialog, NewProjectDialog } from "@/components/ProjectDialogs";
 import { ProjectHeader } from "@/components/ProjectHeader";
 import { SearchDialog } from "@/components/SearchDialog";
 import { TopBar } from "@/components/TopBar";
+import { Button } from "@/components/ui/button";
 
 // Beside the view there is room for a panel; below this there is not.
 const WIDE = window.matchMedia("(min-width: 1024px)");
@@ -31,15 +33,39 @@ const useWide = () =>
 
 // Text that is not saved yet, in the item on show.
 const unsaved = () => document.querySelector("[data-item] [data-dirty]") !== null;
+const UNSAVED = "Save or cancel what you are writing first";
 
 export function App() {
   const [meta, setMeta] = useState<Meta | null>(null);
   const [rows, setRows] = useState<Row[] | null>(null);
   const [version, setVersion] = useState(0);
   const [creating, setCreating] = useState(false);
+  const [newProject, setNewProject] = useState(false);
+  const [newEpic, setNewEpic] = useState(false);
+  const [noProject, setNoProject] = useState(""); // why the one in the address is not shown
   const [toast, setToast] = useState<{ msg: string; error: boolean } | null>(null);
-  const [route, navigate] = useRoute();
-  const { view, item: itemId, filters } = route;
+  const toastTimer = useRef<number | undefined>(undefined);
+  const say = useCallback((msg: string, error = false) => {
+    setToast({ msg, error });
+    window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), error ? 8000 : 3000);
+  }, []);
+  const [route, navigate] = useRoute((next) => {
+    if ((next.item === route.item && next.view === route.view && next.project === route.project) || !document.querySelector("[data-dirty]")) return false;
+    say(UNSAVED, true);
+    return true;
+  });
+  const { view, item: itemId } = route;
+  // The project shown: the address's, that of the item on a page of its own,
+  // or the one shown last. It stays "" in a repository's own tracker.
+  const [last, setLast] = useState(() => readPref("project") ?? "");
+  const projects = meta?.projects ?? [];
+  const hosted = meta?.hosted ?? false;
+  // On a server an id in an address is typed in any case; the forms compare it.
+  const filters = useMemo(() => (hosted ? { ...route.filters, epic: route.filters.epic.toUpperCase() } : route.filters), [hosted, route.filters]);
+  const itsProject = view === "item" ? projects.find((p) => itemId?.toUpperCase().startsWith(p.key + "-"))?.key : undefined;
+  const project = route.project || (hosted ? (itsProject ?? last) : "");
+  const loadedMeta = meta !== null;
   const [searching, setSearching] = useState(false);
   const [sidebar, setSidebar] = useChoice("sidebar", ["open", "closed"], "open");
   const sidebarWidth = useWidth("sidebar-width", 288, 200, 480);
@@ -48,21 +74,13 @@ export function App() {
   const wide = useWide();
   const lastView = useRef<View>("board"); // where a full page goes back to
   if (view !== "item") lastView.current = view;
-  const toastTimer = useRef<number | undefined>(undefined);
-
-  const say = useCallback((msg: string, error = false) => {
-    setToast({ msg, error });
-    window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), error ? 8000 : 3000);
-  }, []);
-
   const onError = useCallback((msg: string) => say(msg, true), [say]);
 
   // Leaving an item would drop what is being written in it, so that waits.
   const go = useCallback<Go>(
     (next, replace) => {
       if ((("item" in next && next.item !== itemId) || ("view" in next && next.view !== view)) && unsaved()) {
-        say("Save or cancel what you are writing first", true);
+        say(UNSAVED, true);
         return;
       }
       navigate(next, replace);
@@ -70,13 +88,19 @@ export function App() {
     [navigate, say, itemId, view],
   );
   useEffect(() => {
-    const onLeave = (e: BeforeUnloadEvent) => unsaved() && e.preventDefault();
+    const onLeave = (e: BeforeUnloadEvent) => document.querySelector("[data-dirty]") !== null && e.preventDefault();
     window.addEventListener("beforeunload", onLeave);
     return () => window.removeEventListener("beforeunload", onLeave);
   }, []);
 
+  useEffect(() => {
+    if (!route.project) return;
+    setLast(route.project);
+    writePref("project", route.project);
+  }, [route.project]);
+
   const changeFrame = (next: Frame) => {
-    if (unsaved()) return say("Save or cancel what you are writing first", true);
+    if (unsaved()) return say(UNSAVED, true);
     if (next === "page") return go({ view: "item" });
     setFrame(next);
     if (view === "item") go({ view: lastView.current });
@@ -85,34 +109,63 @@ export function App() {
   const reload = useCallback(() => setVersion((v) => v + 1), []);
 
   useEffect(() => {
+    let live = true;
+    const show = (m: Meta) => live && setMeta(m);
     api
-      .meta()
-      .then(setMeta)
-      .catch((e: Error) => say(e.message, true));
-  }, [version, say]);
+      .meta(project)
+      .then((m) => {
+        if (live) setNoProject("");
+        show(m);
+      })
+      .catch((e: Error) => {
+        if (!live) return;
+        if (!(e instanceof ApiError && e.status === 404)) return say(e.message, true);
+        setNoProject(e.message);
+        api
+          .meta(ALL)
+          .then(show)
+          .catch((e: Error) => live && say(e.message, true));
+      });
+    return () => {
+      live = false;
+    };
+  }, [project, version, say]);
+
+  // An address that names no project is for the one shown last.
+  const unnamed = hosted && view !== "item" && !route.project;
+  useEffect(() => {
+    if (!unnamed || projects.length === 0) return;
+    const known = isAll(last) || projects.some((p) => p.key === last);
+    navigate({ project: known ? last : projects[0].key }, true);
+  }, [unnamed, projects.length, last, navigate]);
+  // What meta says is of the project shown only once that has loaded.
+  const current = meta && (!hosted || (meta.project ?? ALL) === (project || ALL)) && !noProject ? meta : null;
+  const name = isAll(project) ? "All projects" : (projects.find((p) => p.key === project)?.name ?? meta?.name ?? "taskroll");
+  const several = hosted && isAll(project) ? projects : undefined; // to tell their items apart
 
   // The tab names the project, and the item when one is open, so several
   // boards and items open at once can be told apart. The server renders the
   // project's title for the first paint; this keeps it current.
   useEffect(() => {
     if (!meta) return;
-    const base = meta.name ? `${meta.name} - taskroll` : "taskroll";
+    const base = name !== "taskroll" ? `${name} - taskroll` : "taskroll";
     document.title = itemId ? `${itemId} - ${base}` : base;
-  }, [meta, itemId]);
+  }, [meta, name, itemId]);
 
   useEffect(() => {
-    if (view !== "board" && view !== "list") return;
+    if ((view !== "board" && view !== "list") || !loadedMeta || unnamed) return;
     let live = true;
     api
       // The board always has a Done column, so it always asks for done
       // work and trims it to the recent window itself.
-      .items(view === "board" ? { ...filters, all: true } : filters)
+      .items(project, view === "board" ? { ...filters, all: true } : filters)
       .then((r) => live && setRows(r))
-      .catch((e: Error) => live && say(e.message, true));
+      .catch((e: Error) => live && !(e instanceof ApiError && e.status === 404) && say(e.message, true));
     return () => {
       live = false;
     };
-  }, [filters, version, view, say]);
+  }, [project, filters, version, view, say, loadedMeta, unnamed]);
+  useEffect(() => setRows(null), [project]); // another project's are not these
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -137,6 +190,16 @@ export function App() {
   // on the other item's page.
   const openItem = useCallback((id: string) => go({ item: id }), [go]);
 
+  // An item asked for by a former id goes on under its own, and an epic is a
+  // board of its tasks. Neither leaves anything behind that is being written.
+  const onResolved = useCallback(
+    (row: Row) => {
+      if (row.type !== "epic") navigate({ item: row.id }, true);
+      else if (loadedMeta) navigate({ ...boardOf(hosted ? (row.project ?? "") : ""), filters: { ...NO_FILTERS, epic: row.id, all: true } }, true);
+    },
+    [navigate, hosted, loadedMeta],
+  );
+
   const boardRows =
     rows && view === "board" ? rows.filter((r) => (r.status !== "dropped" || filters.status === "dropped") && (filters.all || r.status !== "done" || recentlyDone(r.done, r.closed_at))) : rows;
   const hiddenDone = rows && view === "board" && !filters.all ? rows.filter((r) => r.status === "done" && !recentlyDone(r.done, r.closed_at)).length : 0;
@@ -155,6 +218,7 @@ export function App() {
     meta,
     version,
     onOpen: openItem,
+    onResolved,
     onChanged: (msg: string) => {
       say(msg);
       reload();
@@ -164,39 +228,77 @@ export function App() {
     onFrame: changeFrame,
   };
   const beside = wide && frame === "panel";
+  const noEpics = hosted && current !== null && (current.epics ?? []).length === 0;
+  const createIn = !hosted ? "" : projects.some((p) => p.key === project) ? project : (projects[0]?.key ?? "");
+  const onEpicCreated = (e: { id: string }) => {
+    say(`Created ${e.id}`);
+    reload();
+  };
+  const nothing = hosted && (noProject !== "" || projects.length === 0);
 
   return (
-    <EpicTitles epics={meta?.epics}>
+    <EpicTitles epics={current?.epics}>
       <SidebarProvider
         open={sidebar === "open"}
         onOpenChange={(o) => setSidebar(o ? "open" : "closed")}
         style={{ "--sidebar-width": `${sidebarWidth.px}px` } as CSSProperties}
         className="h-dvh min-h-0 flex-col"
       >
-        <TopBar meta={meta} onSearch={() => setSearching(true)} onCreate={() => setCreating(true)} onError={onError} />
+        <TopBar meta={meta} canCreate={meta !== null && (!hosted || projects.length > 0)} onSearch={() => setSearching(true)} onCreate={() => setCreating(true)} onError={onError} />
         <div className="flex min-h-0 flex-1">
-          <AppSidebar meta={meta} route={route} go={go} width={sidebarWidth} />
+          <AppSidebar meta={current} hosted={hosted} projects={projects} current={project} route={route} go={go} width={sidebarWidth} onNewProject={() => setNewProject(true)} onNewEpic={() => setNewEpic(true)} />
           <SidebarInset className="min-h-0 min-w-0">
-            {view !== "item" && <ProjectHeader name={meta?.name || "taskroll"} route={route} go={go} />}
+            {view !== "item" && !nothing && (
+              <ProjectHeader
+                name={name}
+                route={route}
+                go={go}
+                onRename={
+                  hosted && current?.project
+                    ? async (to) => {
+                        await api.renameProject(project, to);
+                        reload();
+                      }
+                    : undefined
+                }
+              />
+            )}
 
             {view === "item" && itemId ? (
-              <ItemPage {...itemProps} id={itemId} go={go} />
+              <ItemPage {...itemProps} id={itemId} back={boardOf(project)} go={go} />
+            ) : nothing ? (
+              <div className="m-auto grid max-w-sm justify-items-center gap-3 p-6 text-center">
+                <h1 className="text-lg font-semibold first-letter:uppercase">{noProject || "No projects yet"}</h1>
+                <p className="text-sm text-muted-foreground">
+                  {noProject ? "It does not exist, or you may not see it." : "A project holds epics and tasks, numbered by a key of its own."}
+                </p>
+                {noProject && projects.length > 0 ? (
+                  <Button onClick={() => go(boardOf(ALL))}>All projects</Button>
+                ) : (
+                  <Button onClick={() => setNewProject(true)}>Create {noProject ? "a" : "the first"} project</Button>
+                )}
+              </div>
             ) : (
               <div className="flex min-h-0 flex-1 flex-col gap-4 px-4 pt-4 pb-4 sm:px-6">
                 {view === "epics" ? (
-                  <EpicsView version={version} go={go} onOpen={openItem} onError={onError} />
+                  <EpicsView key={project} project={project} projects={several} hosted={hosted} version={version} go={go} onNewEpic={() => setNewEpic(true)} onChanged={itemProps.onChanged} onOpen={openItem} onError={onError} />
                 ) : (
                   <>
-                    {meta && <FilterBar meta={meta} filters={filters} count={boardRows?.length} onChange={(f, replace) => go({ filters: f }, replace)} />}
+                    {current && <FilterBar meta={current} filters={filters} count={boardRows?.length} onChange={(f, replace) => go({ filters: f }, replace)} />}
                     {!rows ? (
                       <div className="grid flex-1 grid-cols-1 gap-4 sm:grid-cols-3">
                         {[0, 1, 2].map((i) => (
                           <Skeleton key={i} className="h-64 rounded-xl" />
                         ))}
                       </div>
+                    ) : rows.length === 0 && noEpics ? (
+                      <div className="m-auto grid justify-items-center gap-3 text-center">
+                        <NoEpics onCreate={() => setNewEpic(true)} />
+                      </div>
                     ) : view === "board" ? (
                       <Board
                         rows={boardRows ?? []}
+                        projects={several}
                         only={filters.status}
                         showDone={filters.all}
                         hiddenDone={hiddenDone}
@@ -206,7 +308,7 @@ export function App() {
                         onMove={(row, status) => void move(row, status)}
                       />
                     ) : (
-                      <ItemTable rows={rows} onOpen={openItem} />
+                      <ItemTable rows={rows} projects={several} onOpen={openItem} />
                     )}
                   </>
                 )}
@@ -216,10 +318,39 @@ export function App() {
           {view !== "item" && itemId && beside && <ItemPanel {...itemProps} id={itemId} width={panelWidth} onClose={() => go({ item: null })} />}
         </div>
 
+        {hosted && (
+          <NewProjectDialog
+            open={newProject}
+            projects={projects}
+            onOpenChange={setNewProject}
+            onCreated={(p) => {
+              setNewProject(false);
+              say(`Created ${p.name}`);
+              reload();
+              go(boardOf(p.key));
+            }}
+          />
+        )}
+
+        {hosted && (
+          <EpicDialog
+            open={newEpic}
+            project={createIn}
+            projects={createIn === project ? undefined : projects}
+            onOpenChange={setNewEpic}
+            onSaved={(e) => {
+              setNewEpic(false);
+              onEpicCreated(e);
+            }}
+          />
+        )}
+
         {meta && (
           <NewTaskDialog
             open={creating}
             meta={meta}
+            version={version}
+            defaultProject={createIn}
             defaultEpic={filters.epic}
             onOpenChange={setCreating}
             onCreated={(row) => {
@@ -228,6 +359,7 @@ export function App() {
               reload();
               openItem(row.id);
             }}
+            onEpicCreated={onEpicCreated}
           />
         )}
 

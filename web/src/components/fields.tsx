@@ -214,6 +214,58 @@ export function SizeField({ row, meta, onRow }: { row: Row; meta: Meta; onRow: O
   );
 }
 
+// ComponentField picks one of the components in use, or a new one: there is
+// no other list of them.
+export function ComponentField({ row, meta, onRow }: { row: Row; meta: Meta; onRow: OnRow }) {
+  const f = useField(row, "component", onRow);
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const known = meta.components ?? [];
+  const typed = slug(text);
+  const pick = (c: string) => {
+    setOpen(false);
+    setText("");
+    if (c !== (row.component ?? "")) void f.save(c);
+  };
+  return (
+    <>
+      <Popover modal open={open} onOpenChange={(o) => (setOpen(o), setText(""))}>
+        <PopoverTrigger asChild>
+          <Button size="sm" variant="ghost" className="-my-1 -ml-3 max-w-full font-normal" aria-label={`Component: ${row.component || "none"}`} disabled={f.busy}>
+            <span className={row.component ? "truncate" : "text-muted-foreground"}>{row.component || "None"}</span>
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent align="start" className="w-64 p-0">
+          <Command>
+            <CommandInput placeholder="Find or name a component" value={text} onValueChange={setText} />
+            <CommandList>
+              <CommandEmpty>Type a component to use it</CommandEmpty>
+              <CommandGroup>
+                {known.map((c) => (
+                  <CommandItem key={c} value={c} data-checked={c === row.component} onSelect={() => pick(c)}>
+                    {c}
+                  </CommandItem>
+                ))}
+                {typed && !known.includes(typed) && (
+                  <CommandItem value={`${text} ${typed}`} onSelect={() => pick(typed)}>
+                    <Plus /> Use “{typed}”
+                  </CommandItem>
+                )}
+                {row.component && !typed && (
+                  <CommandItem value="__none" onSelect={() => pick("")}>
+                    <X /> No component
+                  </CommandItem>
+                )}
+              </CommandGroup>
+            </CommandList>
+          </Command>
+        </PopoverContent>
+      </Popover>
+      <Refused error={f.error} mine={f.mine} onRetry={() => void f.save(f.mine!)} onClear={f.clear} />
+    </>
+  );
+}
+
 export function EpicField({ row, meta, onRow }: { row: Row; meta: Meta; onRow: OnRow }) {
   const f = useField(row, "epic", onRow);
   const epics = meta.epics ?? [];

@@ -6,6 +6,7 @@ interface Values {
   title: string;
   description: string;
   size: string;
+  component: string;
   labels: string[];
   depends: string[];
 }

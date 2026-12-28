@@ -48,11 +48,11 @@ func mergeDriverCmd() *cobra.Command {
 			// Without the reserved set a renumbered ID could collide with
 			// another file's, which the gate then reports; failing here
 			// would leave ours in place and drop theirs on a careless add.
-			reserved, err := reservedIDs()
+			key, reserved, err := reservedIDs()
 			if err != nil {
 				_, _ = fmt.Fprintf(errw, "%s: could not read the IDs issued elsewhere (%v); a renumbered ID may still collide\n", name, err)
 			}
-			opt := taskroll.MergeOptions{Reserved: reserved}
+			opt := taskroll.MergeOptions{Reserved: reserved, Key: key}
 			if len(args) == 4 {
 				if wd, err := os.Getwd(); err == nil {
 					opt.Mainline = taskroll.MainlineFile(wd, args[3])
@@ -79,13 +79,15 @@ func mergeDriverCmd() *cobra.Command {
 	}
 }
 
-// reservedIDs is what a renumbered record must not collide with.
-func reservedIDs() (map[string]bool, error) {
+// reservedIDs is what a renumbered record must not collide with, and the
+// project's key where ids are made of one.
+func reservedIDs() (key string, ids map[string]bool, err error) {
 	p, err := project()
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	return p.MergeReserved()
+	ids, err = p.MergeReserved()
+	return p.Settings.Key, ids, err
 }
 
 // lineMerge leaves git's conflict markers in ours, which the loader then

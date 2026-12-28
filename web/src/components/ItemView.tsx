@@ -1,19 +1,22 @@
 import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
-import { ChevronDown, ExternalLink, Link2 } from "lucide-react";
+import { ArrowRightLeft, ChevronDown, ExternalLink, Link2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ApiError, api, type Meta, type Row, type Status } from "@/lib/api";
-import { EpicIcon, useEpicTitle } from "@/lib/epics";
+import { EpicIcon, EpicTitles, useEpicTitle } from "@/lib/epics";
+import { useProjectMeta } from "@/lib/meta";
 import { useWidth } from "@/lib/prefs";
 import { itemPath } from "@/lib/route";
 import { STATUS_NAMES } from "@/lib/status";
-import { DependsField, DescriptionField, EpicField, ItemIds, LabelsField, Reference, SizeField, TitleField } from "./fields";
+import { ComponentField, DependsField, DescriptionField, EpicField, ItemIds, LabelsField, Reference, SizeField, TitleField } from "./fields";
 import { ItemState } from "./ItemBadges";
 import { Markdown } from "./Markdown";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { Avatar } from "./Avatar";
+import { MoveDialog } from "./ProjectDialogs";
+import { ProjectIcon } from "./ProjectHeader";
 import { ResizeHandle } from "./ResizeHandle";
 import { StatusLozenge, TypeIcon } from "./StatusIcon";
 
@@ -22,9 +25,13 @@ export interface ItemProps {
   meta: Meta | null;
   version: number; // bumps after any write or poll, so an open item reloads
   onOpen: (id: string) => void;
+  placed?: boolean; // the frame names the project already
   controls: ReactNode; // at the top right: how it is shown, and closing it
   onChanged: (msg: string) => void;
   onError: (msg: string) => void;
+  // The item goes by another id than the one asked for, or is an epic, which
+  // is shown as a board.
+  onResolved: (row: Row) => void;
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -44,35 +51,52 @@ function stamp(at?: string, by?: string) {
 // ItemView loads one item and shows it, whatever frame it is in.
 // heading wraps the title, which a dialog needs as its own.
 export function ItemView({ heading, ...props }: ItemProps & { heading: (title: ReactNode) => ReactNode }) {
-  const { id, version } = props;
-  const [row, setRow] = useState<Row | null>(null);
+  const { id, version, onResolved } = props;
+  // One item can be asked for by several ids: a former one leads to it, and
+  // its id changes when it moves. key stays for as long as it is the same
+  // item, so that nothing being written in it is lost.
+  const [loaded, setLoaded] = useState<{ asked: string; row: Row; key: string } | null>(null);
+  const row = loaded && (loaded.asked === id || loaded.row.id === id) ? loaded.row : null;
   const [missing, setMissing] = useState("");
 
   useEffect(() => {
     let live = true;
     api
       .item(id)
-      .then((r) => live && (setRow(r), setMissing("")))
+      .then((r) => {
+        if (!live) return;
+        setLoaded((was) => ({ asked: id, row: r, key: was && (was.asked === id || was.row.id === r.id) ? was.key : r.id }));
+        setMissing("");
+      })
       // A reload that fails keeps the item, and what is being typed, in place.
       .catch((e: Error) => live && setMissing(e.message));
     return () => {
       live = false;
     };
   }, [id, version]);
+  const elsewhere = row !== null && (row.id !== id || row.type === "epic");
+  useEffect(() => {
+    if (row && elsewhere) onResolved(row);
+  }, [row?.id, elsewhere, onResolved]);
+  const meta = useProjectMeta(row?.project, props.meta, version);
 
-  if (!row || row.id.toLowerCase() !== id.toLowerCase()) {
+  if (!loaded || !row || row.type === "epic") {
     return (
       <div className="p-5">
         <div className="flex justify-end">{props.controls}</div>
         {heading(id)}
-        <p className="mt-2 text-sm text-muted-foreground">{missing || "Loading"}</p>
+        <p className="mt-2 text-sm text-muted-foreground first-letter:uppercase">{missing || "Loading"}</p>
       </div>
     );
   }
-  return <Loaded key={row.id} {...props} row={row} setRow={setRow} heading={heading} />;
+  return (
+    <EpicTitles epics={meta?.epics}>
+      <Loaded key={loaded.key} {...props} meta={meta} row={row} setRow={(r) => setLoaded({ ...loaded, row: r })} heading={heading} />
+    </EpicTitles>
+  );
 }
 
-function Loaded({ row, setRow, meta, heading, controls, onOpen, onChanged, onError }: ItemProps & { row: Row; setRow: (r: Row) => void; heading: (title: ReactNode) => ReactNode }) {
+function Loaded({ row, setRow, meta, heading, placed, controls, onOpen, onChanged, onError }: ItemProps & { row: Row; setRow: (r: Row) => void; heading: (title: ReactNode) => ReactNode }) {
   const onRow = (r: Row, saved: boolean) => {
     setRow(r);
     if (saved) onChanged(`Saved ${r.id}`);
@@ -89,6 +113,9 @@ function Loaded({ row, setRow, meta, heading, controls, onOpen, onChanged, onErr
     }
   };
 
+  const [moving, setMoving] = useState(false);
+  const task = row.type === "task" || row.type === "bug";
+  const project = meta?.hosted ? (meta.name ?? row.project) : undefined;
   const epicTitle = useEpicTitle();
   const details = useWidth("details", 340, 260, 560);
   const labels = Object.fromEntries((meta?.fields ?? []).map((f) => [f.key, f.label]));
@@ -97,6 +124,13 @@ function Loaded({ row, setRow, meta, heading, controls, onOpen, onChanged, onErr
     // The first line stays while the rest scrolls, so closing is in reach.
     <div data-item className="@container flex min-h-0 flex-1 flex-col">
       <div className="flex min-w-0 shrink-0 items-center gap-1.5 px-5 pt-4 pb-2 text-sm sm:px-7 text-muted-foreground">
+        {project && !placed && (
+          <>
+            <ProjectIcon name={project} className="size-4.5 rounded-md text-[0.625rem]" />
+            <span className="truncate max-sm:hidden">{project}</span>
+            <span aria-hidden>/</span>
+          </>
+        )}
         {row.epic && (
           <>
             <EpicIcon id={row.epic} />
@@ -128,6 +162,29 @@ function Loaded({ row, setRow, meta, heading, controls, onOpen, onChanged, onErr
             <div className="rounded-2xl border">
               <h3 className="border-b px-4 py-2.5 font-semibold">Details</h3>
               <dl className="px-4 py-3 grid grid-cols-[5.5rem_minmax(0,1fr)] items-start gap-x-3 gap-y-0.5">
+                {project && (
+                  <Field label="Project">
+                    {task && (meta?.projects?.length ?? 0) > 1 ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="-my-1 -ml-3 max-w-full font-normal"
+                        title="Move to another project"
+                        aria-label={`Project: ${project}. Move to another`}
+                        onClick={(e) => {
+                          // Moving gives it another id, and what is being written would be of the old one.
+                          if (e.currentTarget.closest("[data-item]")?.querySelector("[data-dirty]")) return onError("Save or cancel what you are writing first");
+                          setMoving(true);
+                        }}
+                      >
+                        <span className="truncate">{project}</span>
+                        <ArrowRightLeft data-icon="inline-end" className="text-muted-foreground" />
+                      </Button>
+                    ) : (
+                      project
+                    )}
+                  </Field>
+                )}
                 <Field label="Type">{row.type}</Field>
                 {meta && (
                   <Field label="Size">
@@ -137,6 +194,11 @@ function Loaded({ row, setRow, meta, heading, controls, onOpen, onChanged, onErr
                 {meta && row.epic && (
                   <Field label="Epic">
                     <EpicField row={row} meta={meta} onRow={onRow} />
+                  </Field>
+                )}
+                {meta && task && (meta.hosted || meta.project) && (
+                  <Field label="Component">
+                    <ComponentField row={row} meta={meta} onRow={onRow} />
                   </Field>
                 )}
                 {meta && (
@@ -180,6 +242,7 @@ function Loaded({ row, setRow, meta, heading, controls, onOpen, onChanged, onErr
               </dl>
             </div>
             <div className="grid gap-1 px-1 text-xs text-muted-foreground">
+              {(row.former?.length ?? 0) > 0 && <p>Formerly {row.former!.join(", ")}</p>}
               {(row.created_at || row.created_by) && <p>Created {stamp(row.created_at, row.created_by)}</p>}
               {(row.closed_at || row.closed_by) && <p>Closed {stamp(row.closed_at, row.closed_by)}</p>}
             </div>
@@ -191,6 +254,18 @@ function Loaded({ row, setRow, meta, heading, controls, onOpen, onChanged, onErr
           </div>
         </div>
       </div>
+      {meta?.hosted && (
+        <MoveDialog
+          open={moving}
+          row={row}
+          meta={meta}
+          onOpenChange={setMoving}
+          onMoved={(r) => {
+            setRow(r);
+            onChanged(`${row.id} is now ${r.id}`);
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -30,6 +30,11 @@ export function LabelTags({ row }: { row: Row }) {
           blocker
         </Badge>
       )}
+      {row.component && (
+        <Badge variant="secondary" title={`Component ${row.component}`} className="h-4.5 rounded-lg px-1.5 text-[0.6875rem] font-normal">
+          {row.component}
+        </Badge>
+      )}
       {(row.labels ?? []).map((l) => (
         <Badge key={l} variant="outline" className="h-4.5 rounded-lg px-1.5 text-[0.6875rem] font-normal">
           {l}
