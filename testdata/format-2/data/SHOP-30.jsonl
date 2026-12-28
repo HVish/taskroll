@@ -1,0 +1,3 @@
+{"id":"SHOP-30","type":"epic","schema":2,"title":"Prices","intro":"\n> Sizes: S is about a day, M two to three days, L a week. A blocker holds up the tasks that depend on it.\n\n","comments":[{"date":"2026-10-02","author":"ana","body":"Moved SHOP-33 to API-1 as API-3."}]}
+{"id":"SHOP-31","type":"task","status":"todo","title":"Show prices","size":"L","depends":["SHOP-32 in production","legal says yes"],"labels":["pilot"],"component":"web","created_at":"2026-10-01T09:00:00Z","created_by":"ana","description":"By **currency**."}
+{"id":"SHOP-32","type":"task","status":"todo","title":"Price list","size":"M","created_at":"2026-10-01T09:00:00Z","created_by":"ana","comments":[{"date":"2026-10-02","author":"ana","body":"Moved from API-1 to SHOP-30; it was API-2."}]}

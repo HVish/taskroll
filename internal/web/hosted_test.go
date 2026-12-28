@@ -36,8 +36,9 @@ func hosted(t *testing.T) *hostedFixture {
 	srv := httptest.NewUnstartedServer(nil)
 	f.url = "http://" + srv.Listener.Addr().String()
 	h, err := NewHosted(HostedConfig{URL: f.url, Issuer: p.URL, ClientID: "taskroll-client", ClientSecret: "s3cret", Accounts: []string{"7"},
-		State: f.data, Open: local.Open, Run: func(actor string, args []string) (string, bool, error) {
-			return actor + ": " + strings.Join(args, " "), args[0] != "list", nil
+		State: f.data, Projects: func(string) Projects { return local.projects(session{}) }, Check: func() error { return nil },
+		Run: func(_, actor string, req CommandRequest) (Ran, error) {
+			return Ran{Output: actor + ": " + strings.Join(req.Args, " "), Write: req.Args[0] != "list"}, nil
 		}})
 	if err != nil {
 		t.Fatal(err)

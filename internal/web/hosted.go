@@ -25,7 +25,7 @@ import (
 	"github.com/hvish/taskroll"
 )
 
-// Hosted serves one tracker to several people and their machines, behind a
+// Hosted serves projects to several people and their machines, behind a
 // proxy that adds HTTPS. Its defences, beside the headers and the escaping
 // it shares with the local server:
 //
@@ -40,6 +40,8 @@ import (
 //   - A command brings an access token in the Authorization header, and a
 //     cookie never works in its place, so no web page can send one. Only a
 //     token's hash is stored, and it stops working with its account.
+//   - What an account may see and change is decided below all of this: a
+//     request is handed only the projects of its account (db.View).
 type Hosted struct {
 	*Server
 	cfg       HostedConfig
@@ -63,10 +65,20 @@ type HostedConfig struct {
 	ClientSecret string
 	Accounts     []string // provider account ids ("sub") that get in; none means nobody does
 	State        string   // directory for the tokens and the log of changes
-	Open         func() (*taskroll.Project, error)
-	// Run runs one command as actor and returns what it printed and whether
-	// it is one that changes the tracker.
-	Run func(actor string, args []string) (output string, write bool, err error)
+	// Projects are what an account may see and change.
+	Projects func(account string) Projects
+	// Run runs one command for an account, as actor.
+	Run func(account, actor string, req CommandRequest) (Ran, error)
+	// Check reports whether the records can be read.
+	Check func() error
+}
+
+// Ran is what a command did: what it printed, whether it is one that changes
+// something, and the project it was about, if one.
+type Ran struct {
+	Output  string
+	Write   bool
+	Project string
 }
 
 // CallbackPath is the redirect address to register with the provider.
@@ -78,6 +90,9 @@ const CommandPath = "/api/v1/command"
 // CommandRequest is one command, as typed after the program's name.
 type CommandRequest struct {
 	Args []string `json:"args"`
+	// Project and Component are what the repository it was typed in names.
+	Project   string `json:"project,omitempty"`
+	Component string `json:"component,omitempty"`
 }
 
 // CommandReply is what the command printed, and why it failed if it did.
@@ -141,11 +156,11 @@ func NewHosted(cfg HostedConfig) (*Hosted, error) {
 		return nil, err
 	}
 	h := &Hosted{
-		Server: &Server{Open: cfg.Open, host: u.Host}, cfg: cfg, tokens: tokens, audit: audit,
+		Server: &Server{projects: func(s session) Projects { return cfg.Projects(s.account) }, host: u.Host}, cfg: cfg, tokens: tokens, audit: audit,
 		loopback: u.Scheme == "http", sessions: map[[32]byte]hostedSession{}, approvals: map[[32]byte]approval{}, running: make(chan struct{}, maxRunning), now: time.Now,
 	}
-	h.changed = func(s session, args []string, err error) {
-		audit.add(h.now(), auditEntry{Account: s.account, Actor: s.actor, Via: "board", Args: args}, err)
+	h.changed = func(s session, project string, args []string, err error) {
+		audit.add(h.now(), auditEntry{Account: s.account, Actor: s.actor, Via: "board", Project: project, Args: args}, err)
 	}
 	h.unlock = unlock
 	opened = true
@@ -213,11 +228,11 @@ func (h *Hosted) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST "+CommandPath, h.command)
 	mux.HandleFunc("POST "+ExchangePath, h.exchange)
-	// The short link: /PAY-001 opens the item, whoever asks and whether or
+	// The short link: /SHOP-12 opens the item, whoever asks and whether or
 	// not it exists, so the redirect tells a stranger nothing.
 	mux.HandleFunc("GET /{id}", func(w http.ResponseWriter, r *http.Request) {
-		if id := r.PathValue("id"); taskroll.Numbered(id) {
-			http.Redirect(w, r, "/items/"+strings.ToUpper(id), http.StatusFound)
+		if id := strings.ToUpper(r.PathValue("id")); taskroll.Numbered(id) {
+			http.Redirect(w, r, "/items/"+id, http.StatusFound)
 			return
 		}
 		member.ServeHTTP(w, r)
@@ -226,7 +241,7 @@ func (h *Hosted) Handler() http.Handler {
 		secure(w.Header())
 		// The one answer a health check gets without naming the host.
 		if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
-			if _, err := h.Open(); err != nil {
+			if err := h.cfg.Check(); err != nil {
 				log.Printf("health: %v", err)
 				http.Error(w, "unhealthy", http.StatusServiceUnavailable)
 				return
@@ -349,7 +364,7 @@ func returnTo(raw string) string {
 
 // viewQuery is what the UI keeps in an address: the filters and the item in
 // the panel (web/src/lib/route.ts writes them).
-var viewQuery = []string{"status", "epic", "type", "label", "size", "text", "ready", "blocked", "all", "item"}
+var viewQuery = []string{"status", "epic", "type", "label", "component", "size", "text", "ready", "blocked", "all", "item"}
 
 // attempt is one sign-in in progress. It travels in the browser's own
 // cookie, so the server keeps nothing for a stranger, and an answer from the
@@ -486,7 +501,7 @@ func (h *Hosted) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	h.sessions[sha256.Sum256([]byte(id))] = hostedSession{session{account: account, actor: name, csrf: secret()}, now.Add(sessionLife)}
 	h.mu.Unlock()
-	h.changed(session{account: account, actor: name}, []string{"sign-in"}, nil)
+	h.changed(session{account: account, actor: name}, "", []string{"sign-in"}, nil)
 	http.SetCookie(w, h.cookie("session", id, sessionLife))
 	to := returnTo(a.To)
 	if to == "" {
@@ -550,15 +565,15 @@ func (h *Hosted) command(w http.ResponseWriter, r *http.Request) {
 	case <-r.Context().Done():
 		return
 	}
-	output, write, err := h.cfg.Run(actor, req.Args)
-	if write {
-		h.audit.add(h.now(), auditEntry{Account: t.Account, Token: t.ID, Actor: actor, Via: "command", Args: req.Args}, err)
+	ran, err := h.cfg.Run(t.Account, actor, req)
+	if ran.Write {
+		h.audit.add(h.now(), auditEntry{Account: t.Account, Token: t.ID, Actor: actor, Via: "command", Project: ran.Project, Args: req.Args}, err)
 	}
 	if err != nil {
-		writeJSON(w, http.StatusUnprocessableEntity, CommandReply{Output: output, Error: err.Error()})
+		writeJSON(w, http.StatusUnprocessableEntity, CommandReply{Output: ran.Output, Error: err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, CommandReply{Output: output})
+	writeJSON(w, http.StatusOK, CommandReply{Output: ran.Output})
 }
 
 func (h *Hosted) listTokens(w http.ResponseWriter, r *http.Request) {
@@ -579,7 +594,7 @@ func (h *Hosted) createToken(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnprocessableEntity, err)
 		return
 	}
-	h.changed(s, []string{"token create", t.ID, t.Name}, nil)
+	h.changed(s, "", []string{"token create", t.ID, t.Name}, nil)
 	writeJSON(w, http.StatusOK, struct {
 		TokenInfo
 		Token string `json:"token"`
@@ -593,6 +608,6 @@ func (h *Hosted) revokeToken(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnprocessableEntity, err)
 		return
 	}
-	h.changed(s, []string{"token revoke", t.ID, t.Name}, nil)
+	h.changed(s, "", []string{"token revoke", t.ID, t.Name}, nil)
 	writeJSON(w, http.StatusOK, t)
 }

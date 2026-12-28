@@ -46,6 +46,11 @@ func (tr *tracker) newEntryCmd() *cobra.Command {
 	if tr.served == nil { // the client reads the file; a server must not
 		fl.StringVar(&bodyFile, "body-file", "", "read the body from a file")
 	}
+	if tr.keyed() {
+		cmd.Long = strings.Replace(cmd.Long, "Allocates the next id in the collection's series (or names an unnumbered entry by a\nslug), stamps", "Gives the entry the next number of its project, stamps", 1)
+		_ = fl.MarkHidden("slug")
+	}
+	tr.projectFlag(cmd, oneProjectHelp)
 	for _, key := range entryFieldKeys(s) {
 		v := new(string)
 		fields[key] = v

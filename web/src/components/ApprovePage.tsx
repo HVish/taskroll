@@ -2,8 +2,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { api, type AccessToken, type Meta } from "@/lib/api";
-import { NO_FILTERS, hrefOf } from "@/lib/route";
+import { ALL, api, type AccessToken, type Meta } from "@/lib/api";
+import { boardOf, hrefOf } from "@/lib/route";
 
 // ApprovePage is where `taskroll login` sends the browser: the person signed
 // in lets the command on this machine act as them.
@@ -17,7 +17,7 @@ export function ApprovePage() {
 
   useEffect(() => {
     document.title = "Approve this machine - taskroll";
-    Promise.all([api.meta(), api.tokens()])
+    Promise.all([api.meta(ALL), api.tokens()])
       .then(([m, t]) => {
         setMeta(m);
         setTokens(t);
@@ -75,7 +75,7 @@ export function ApprovePage() {
           </p>
         )}
         <div className="flex justify-end gap-2">
-          <Button type="button" variant="outline" onClick={() => window.location.assign(hrefOf({ view: "board", item: null, filters: NO_FILTERS }))}>
+          <Button type="button" variant="outline" onClick={() => window.location.assign(hrefOf(boardOf("")))}>
             Cancel
           </Button>
           <Button type="submit" disabled={busy || !meta || !name.trim()}>

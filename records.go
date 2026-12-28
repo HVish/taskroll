@@ -6,18 +6,49 @@ import (
 )
 
 // Records is where a project's records are when they are not files in Dir: a
-// server's database. The rules, the ids and the stamps are the same for both;
-// only reading and writing differ, and a database has no generated files.
+// server's database, which holds several projects. The rules and the stamps
+// are the same for both; only reading, writing and giving out ids differ, and
+// a database has no generated files.
 //
 // A File's Path is then only its name, as DataDir("") would have it.
 type Records interface {
-	// Load returns every file, in the order Load reads a directory.
-	Load() ([]*File, error)
-	// Write runs fn on every file and saves the change it returns, all of it
-	// or, on any error, none. No other write runs in between.
-	Write(fn func(files []*File) (Change, error)) error
-	// Archived returns the lines of every archive file.
-	Archived() ([]string, error)
+	// Load returns every file, in the order Load reads a directory, and what
+	// they have to do with items that are not in them, read as one.
+	Load() ([]*File, Links, error)
+	// Write runs fn and saves the change it returns, all of it or, on any
+	// error, none. No other write runs in between.
+	Write(fn func(w *Writing) (Change, error)) error
+}
+
+// Writing is what a change has to work with while nothing else writes.
+type Writing struct {
+	Files []*File // every one of the project's
+	// Next gives out the next id of a project with a key.
+	Next func() (string, error)
+	// Find returns the id the item called id goes by now, in any project.
+	// Nil where only Files can be asked.
+	Find func(id string) (string, bool)
+}
+
+// Links are what connects a project's items to those that are not in its
+// files. A project kept as files has only the archived ones.
+type Links struct {
+	// Items are what references lead to, by the id they use: an item of
+	// another project, an archived one, or one here by a former id.
+	Items map[string]Link
+	// Dependents are the items of other projects that depend on one here.
+	Dependents map[string][]string
+	// Unseen are the items here that wait for one the reader may not see. The
+	// files do not name it.
+	Unseen map[string]bool
+	// Former are the ids an item here had before it moved.
+	Former map[string][]string
+}
+
+// Link is the item a reference leads to.
+type Link struct {
+	ID   string // what it is called now
+	Open bool
 }
 
 // Change is what one write saves.
@@ -40,10 +71,14 @@ func NewProject(settings []byte, records Records) (*Project, error) {
 // files reads every record, wherever the project keeps them.
 func (p *Project) files() ([]*File, error) {
 	if p.Records != nil {
-		return p.Records.Load()
+		files, _, err := p.Records.Load()
+		return files, err
 	}
-	return Load(p.Dir)
+	return load(p.Dir, p.Settings)
 }
+
+// keyed reports whether the project's ids are its key and a number.
+func (p *Project) keyed() bool { return p.Settings.Key != "" }
 
 // SortFiles puts files in the order Load returns them: the epics by number,
 // then the collections by name.

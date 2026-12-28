@@ -1,15 +1,17 @@
 import { useState } from "react";
 import { Check, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { Row, Status } from "@/lib/api";
+import type { Project, Row, Status } from "@/lib/api";
 import { EpicTag } from "@/lib/epics";
 import { openFrom } from "@/lib/route";
 import { BOARD_STATUSES, RECENT_DONE_DAYS, STATUS_NAMES } from "@/lib/status";
 import { ItemState, LabelTags, SizeBadge } from "./ItemBadges";
+import { ProjectTag } from "./ProjectHeader";
 import { TypeIcon } from "./StatusIcon";
 
 interface Props {
   rows: Row[];
+  projects?: Project[]; // given when the cards are of several
   only: Status | ""; // the status filtered on, which leaves one column
   showDone: boolean;
   hiddenDone: number; // done items older than the recent window, left out
@@ -19,7 +21,7 @@ interface Props {
   onMove: (row: Row, status: Status) => void;
 }
 
-export function Board({ rows, only, showDone, hiddenDone, onShowAllDone, onOpen, onCreate, onMove }: Props) {
+export function Board({ rows, projects, only, showDone, hiddenDone, onShowAllDone, onOpen, onCreate, onMove }: Props) {
   const [over, setOver] = useState<Status | null>(null);
   const statuses = only ? [only] : BOARD_STATUSES;
   return (
@@ -69,6 +71,7 @@ export function Board({ rows, only, showDone, hiddenDone, onShowAllDone, onOpen,
                 >
                   <div className="text-sm leading-snug text-pretty">{row.title}</div>
                   <div className="mt-2 flex flex-wrap items-center gap-1 empty:hidden">
+                    {projects && <ProjectTag projects={projects} id={row.project} />}
                     {row.epic && <EpicTag id={row.epic} />}
                     <LabelTags row={row} />
                   </div>

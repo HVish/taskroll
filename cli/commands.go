@@ -70,13 +70,14 @@ func (tr *tracker) listCmd() *cobra.Command {
 			"  TRACKER list --field phase=2 --size L --text import",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			p, err := tr.project()
+			x, project, err := tr.index()
 			if err != nil {
 				return err
 			}
-			x, err := p.Index()
-			if err != nil {
-				return err
+			if s := tr.served; s != nil && f.DependsOn != "" {
+				if err := s.view.On(f.DependsOn, func(_ *taskroll.Project, id string) error { f.DependsOn = id; return nil }); err != nil {
+					return err
+				}
 			}
 			if len(fields) > 0 {
 				f.Fields = map[string]string{}
@@ -98,7 +99,7 @@ func (tr *tracker) listCmd() *cobra.Command {
 			if asJSON {
 				rows := make([]listRow, 0, len(items))
 				for _, it := range items {
-					rows = append(rows, rowFor(p, x, it))
+					rows = append(rows, rowFor(project(it.ID), x, it))
 				}
 				return printJSON(o, rows)
 			}
@@ -118,7 +119,13 @@ func (tr *tracker) listCmd() *cobra.Command {
 	fl := cmd.Flags()
 	fl.StringSliceVar(&f.Types, "type", nil, "task, bug, ...")
 	fl.StringSliceVar(&f.Statuses, "status", nil, strings.Join(taskroll.Statuses, ", "))
-	fl.StringSliceVar(&f.Epics, "epic", nil, "epic id or its number prefix, e.g. epic-3")
+	if tr.keyed() {
+		fl.StringSliceVar(&f.Epics, "epic", nil, "epic id, e.g. SHOP-3")
+		fl.StringSliceVar(&f.Components, "component", nil, "the part of the project a task is about, e.g. api")
+	} else {
+		fl.StringSliceVar(&f.Epics, "epic", nil, "epic id or its number prefix, e.g. epic-3")
+	}
+	tr.projectFlag(cmd, oneProjectHelp+", or "+allProjects)
 	fl.StringSliceVar(&f.Labels, "label", nil, "label the item must carry, e.g. pilot")
 	fl.StringSliceVar(&f.Sizes, "size", nil, "S, M or L")
 	fl.StringArrayVar(&fields, "field", nil, "custom field match, key=value (e.g. phase=2, track=B)")
@@ -139,12 +146,13 @@ type listRow struct {
 	BlockedBy  []string `json:"blocked_by,omitempty"`
 	Conditions []string `json:"conditions,omitempty"`
 	Dependents []string `json:"dependents,omitempty"`
+	Former     []string `json:"former,omitempty"` // the ids it had in other projects
 	URL        string   `json:"url,omitempty"`
 }
 
 func rowFor(p *taskroll.Project, x *taskroll.Index, it taskroll.Item) listRow {
 	ids, prose := x.Blockers(it)
-	r := listRow{Item: it, Epic: x.EpicOf(it.ID), Ready: x.Ready(it), Dependents: x.Dependents(it.ID), URL: p.URL(x, it)}
+	r := listRow{Item: it, Epic: x.EpicOf(it.ID), Ready: x.Ready(it), Dependents: x.Dependents(it.ID), Former: x.Former(it.ID), URL: p.URL(x, it)}
 	if it.Open() {
 		r.BlockedBy, r.Conditions = ids, prose
 	}
@@ -158,19 +166,23 @@ func (tr *tracker) showCmd() *cobra.Command {
 		Short: "Show one item with its dependencies and dependents",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			p, err := tr.project()
+			var r listRow
+			err := tr.on(args[0], func(p *taskroll.Project, id string) error {
+				x, err := p.Index()
+				if err != nil {
+					return err
+				}
+				it, ok := x.Get(id)
+				if !ok {
+					return &taskroll.NoItemError{ID: args[0]}
+				}
+				r = rowFor(p, x, it)
+				return nil
+			})
 			if err != nil {
 				return err
 			}
-			x, err := p.Index()
-			if err != nil {
-				return err
-			}
-			it, ok := x.Get(args[0])
-			if !ok {
-				return fmt.Errorf("no item %s", args[0])
-			}
-			r := rowFor(p, x, it)
+			it := r.Item
 			o := out{cmd.OutOrStdout()}
 			if asJSON {
 				return printJSON(o, r)
@@ -181,10 +193,12 @@ func (tr *tracker) showCmd() *cobra.Command {
 					o.printf("%-11s %s\n", k+":", v)
 				}
 			}
+			kv("formerly", strings.Join(r.Former, ", "))
 			kv("epic", r.Epic)
 			kv("type", it.Type)
 			kv("status", it.Status)
 			kv("done", it.Done)
+			kv("component", it.Component)
 			kv("size", strings.TrimSpace(it.Size+it.SizeNote))
 			if it.Blocker {
 				kv("blocker", "yes")
@@ -252,22 +266,24 @@ func (tr *tracker) doneCmd() *cobra.Command {
 }
 
 func (tr *tracker) runSetStatus(o out, id, status, on string) error {
-	p, err := tr.writable()
-	if err != nil {
-		return err
-	}
-	it, err := p.Store(tr.actor(p.Dir)).SetStatus(id, status, on)
-	if err != nil {
-		return err
-	}
-	o.printf("%s is %s\n", it.ID, it.Status)
-	regenerated(o, p)
-	return nil
+	return tr.on(id, func(p *taskroll.Project, id string) error {
+		if !p.Initialised() {
+			return taskroll.ErrNotInitialised
+		}
+		it, err := p.Store(tr.actor(p.Dir)).SetStatus(id, status, on)
+		if err != nil {
+			return err
+		}
+		o.printf("%s is %s\n", it.ID, it.Status)
+		regenerated(o, p)
+		return nil
+	})
 }
 
 func (tr *tracker) editCmd() *cobra.Command {
 	var (
-		epic, title, size                      string
+		epic, project, title, size             string
+		component                              string
 		sizeNote, description                  string
 		blocker                                bool
 		addLabels, rmLabels, addDeps, rmDeps   []string
@@ -286,10 +302,6 @@ func (tr *tracker) editCmd() *cobra.Command {
 			"  TRACKER edit PAY-031 --epic epic-3-refunds",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			p, err := tr.writable()
-			if err != nil {
-				return err
-			}
 			ch := cmd.Flags().Changed
 			if ch("epic") && epic == "" {
 				return errors.New("--epic needs the epic to move to")
@@ -306,6 +318,7 @@ func (tr *tracker) editCmd() *cobra.Command {
 			}{
 				{"title", &title, &e.Title}, {"size", &size, &e.Size},
 				{"size-note", &sizeNote, &e.SizeNote}, {"description", &description, &e.Description},
+				{"component", &component, &e.Component},
 			} {
 				if ch(f.flag) {
 					*f.to = f.from
@@ -329,22 +342,49 @@ func (tr *tracker) editCmd() *cobra.Command {
 				}
 				e.Fields[k] = v
 			}
-			it, err := p.Edit(tr.actor(p.Dir), args[0], e)
-			if err != nil {
-				return err
-			}
-			o := out{cmd.OutOrStdout()}
-			o.printf("updated %s\n", it.ID)
-			if it.Type == taskroll.TypeTask || it.Type == taskroll.TypeBug {
-				o.printf("  %s\n", p.Markdown().RenderLine(it))
-			}
-			regenerated(o, p)
-			return nil
+			return tr.on(args[0], func(p *taskroll.Project, id string) error {
+				if !p.Initialised() {
+					return taskroll.ErrNotInitialised
+				}
+				o := out{cmd.OutOrStdout()}
+				var it taskroll.Item
+				var err error
+				if ch("project") {
+					it, err = tr.served.view.Move(tr.served.actor, id, project, e)
+				} else {
+					it, err = p.Edit(tr.actor(p.Dir), id, e)
+				}
+				if err != nil {
+					return err
+				}
+				if it.ID != id {
+					o.printf("%s is now %s, and is found by both\n", id, it.ID)
+				} else {
+					o.printf("updated %s\n", it.ID)
+				}
+				if it.Type == taskroll.TypeTask || it.Type == taskroll.TypeBug {
+					o.printf("  %s\n", p.Markdown().RenderLine(it))
+				}
+				regenerated(o, p)
+				return nil
+			})
 		},
 	}
-	ff = addFieldFlags(cmd, tr.settings(), "; empty clears it", false)
+	ff = addFieldFlags(cmd, tr.editSettings(), "; empty clears it", false)
 	fl := cmd.Flags()
 	fl.StringVar(&epic, "epic", "", "move the task to this epic, e.g. epic-3-refunds")
+	if tr.keyed() {
+		fl.Lookup("epic").Usage = "move the task to this epic, e.g. SHOP-3"
+		fl.StringVar(&component, "component", "", "the part of the project it is about, e.g. api; empty clears it")
+	}
+	if tr.served != nil {
+		cmd.Long += "\n\n--project KEY with --epic moves it to an epic of another project. It gets an id there, and\n" +
+			"the old one leads to it from then on."
+		cmd.Example = "  TRACKER edit SHOP-5 --size L --add-depends API-4 --add-label pilot\n" +
+			"  TRACKER edit SHOP-5 --epic SHOP-3 --component ''\n" +
+			"  TRACKER edit SHOP-5 --project API --epic API-3"
+		fl.StringVar(&project, "project", "", "move the task to this project, by its key; needs --epic")
+	}
 	fl.StringVar(&title, "title", "", "new title")
 	fl.StringVar(&size, "size", "", "one of the tracker's sizes (S, M, L by default); empty clears it")
 	fl.StringVar(&sizeNote, "size-note", "", "text after the size, e.g. ' per card'")
@@ -371,19 +411,21 @@ func (tr *tracker) commentCmd() *cobra.Command {
 		Long:  "Comments live in the JSONL only; the generated epic files do not show them. Read them with show.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			p, err := tr.writable()
-			if err != nil {
-				return err
-			}
-			if author == "" {
-				author = tr.actor(p.Dir)
-			}
-			it, err := p.Store(author).Comment(args[0], body)
-			if err != nil {
-				return err
-			}
-			out{cmd.OutOrStdout()}.printf("%s has %d comment(s)\n", it.ID, len(it.Comments))
-			return nil
+			return tr.on(args[0], func(p *taskroll.Project, id string) error {
+				if !p.Initialised() {
+					return taskroll.ErrNotInitialised
+				}
+				by := author
+				if by == "" {
+					by = tr.actor(p.Dir)
+				}
+				it, err := p.Store(by).Comment(id, body)
+				if err != nil {
+					return err
+				}
+				out{cmd.OutOrStdout()}.printf("%s has %d comment(s)\n", it.ID, len(it.Comments))
+				return nil
+			})
 		},
 	}
 	cmd.Flags().StringVar(&body, "body", "", "the comment, markdown (required)")
@@ -401,11 +443,7 @@ func (tr *tracker) epicListCmd() *cobra.Command {
 		Short: "List epics with open, done, ready and blocked counts",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			p, err := tr.project()
-			if err != nil {
-				return err
-			}
-			x, err := p.Index()
+			x, _, err := tr.index()
 			if err != nil {
 				return err
 			}
@@ -429,6 +467,7 @@ func (tr *tracker) epicListCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON")
 	cmd.Flags().BoolVar(&all, "all", false, "include finished and archived epics")
+	tr.projectFlag(cmd, oneProjectHelp+", or "+allProjects)
 	return cmd
 }
 
@@ -442,6 +481,9 @@ func sortedKeys(m map[string]string) []string {
 }
 
 func shortEpic(id string) string {
+	if _, _, ok := taskroll.Keyed(id); ok {
+		return id
+	}
 	if i := strings.Index(id[min(len(id), 5):], "-"); i >= 0 {
 		return id[:5+i]
 	}
@@ -464,7 +506,8 @@ func clip(s string, n int) string {
 }
 
 func initCmd() *cobra.Command {
-	var dir, server string
+	var dir string
+	var there taskroll.Config
 	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "Set up a tracker in this repository",
@@ -472,9 +515,11 @@ func initCmd() *cobra.Command {
 			"naming the tracker directory, and creates that directory with data/ and a README.\n" +
 			"Every other command finds the tracker by walking up to the config.\n\n" +
 			"With --server the tracker lives on a taskroll server and the repository holds only\n" +
-			"its address.",
-		Example: "  TRACKER init\n  TRACKER init --dir planning/tasks\n  TRACKER init --server https://tasks.example.com",
-		Args:    cobra.NoArgs,
+			"its address and the key of its project there. When several repositories share a\n" +
+			"project, --component names the part each one is, and add sets it on their tasks.",
+		Example: "  TRACKER init\n  TRACKER init --dir planning/tasks\n" +
+			"  TRACKER init --server https://tasks.example.com --project SHOP --component api",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			wd, err := os.Getwd()
 			if err != nil {
@@ -483,14 +528,21 @@ func initCmd() *cobra.Command {
 			if root, _, err := taskroll.FindConfig(wd); err == nil {
 				return fmt.Errorf("already initialised: %s", filepath.Join(root, taskroll.ConfigFile))
 			}
-			if server != "" {
+			if there != (taskroll.Config{}) {
+				if there.Server == "" {
+					return errors.New("--project and --component are for a tracker on a server; give its --server")
+				}
 				if cmd.Flags().Changed("dir") {
 					return errors.New("give --dir or --server, not both: a tracker has one home")
 				}
-				if err := taskroll.InitServer(wd, server); err != nil {
+				if err := taskroll.InitServer(wd, there); err != nil {
 					return err
 				}
-				out{cmd.OutOrStdout()}.printf("wrote %s; the tracker is on %s\nsign in with: %s\n", taskroll.ConfigFile, server, inv("login"))
+				o := out{cmd.OutOrStdout()}
+				o.printf("wrote %s; the tracker is on %s\nsign in with: %s\n", taskroll.ConfigFile, there.Server, inv("login"))
+				if there.Project == "" {
+					o.printf("then choose its project: see %s, and add \"project\": \"KEY\" to %s\n", inv("project list"), taskroll.ConfigFile)
+				}
 				return nil
 			}
 			path, err := taskroll.Init(wd, taskroll.Config{Dir: dir})
@@ -514,7 +566,9 @@ func initCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&dir, "dir", taskroll.DefaultDir, "tracker directory, relative to the repository root")
-	cmd.Flags().StringVar(&server, "server", "", "address of the taskroll server that holds the tracker")
+	cmd.Flags().StringVar(&there.Server, "server", "", "address of the taskroll server that holds the tracker")
+	cmd.Flags().StringVar(&there.Project, "project", "", "key of the project on that server, e.g. SHOP")
+	cmd.Flags().StringVar(&there.Component, "component", "", "the part of that project this repository is, e.g. api")
 	return cmd
 }
 
@@ -605,6 +659,7 @@ func (tr *tracker) configShowCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON")
+	tr.projectFlag(cmd, oneProjectHelp)
 	return cmd
 }
 
@@ -618,6 +673,8 @@ func upgradeCmd() *cobra.Command {
 			"that decides which taskroll releases can read the tracker. Settings the new format\n" +
 			"adds are listed, not written: set the ones you want by hand. A tracker without the\n" +
 			"file gets one with every setting at its default.\n\n" +
+			"A tracker stays with its first number: format 2, whose ids are a project's key and a\n" +
+			"number, is what a server exports, and comes from importing a tracker there.\n\n" +
 			"Upgrading taskroll never does this on its own. Commit the change by itself, once\n" +
 			"everyone who works on the tracker runs a release that reads the new format.",
 		Example: "  TRACKER upgrade --dry-run\n  TRACKER upgrade\n  TRACKER upgrade --to 1.1",
@@ -628,6 +685,9 @@ func upgradeCmd() *cobra.Command {
 				return err
 			}
 			target := taskroll.CurrentFormat
+			if s, err := taskroll.LoadSettings(dir); err == nil && s.Key != "" {
+				target = taskroll.KeyedFormat
+			}
 			if to != "" {
 				if err := json.Unmarshal([]byte(strconv.Quote(to)), &target); err != nil {
 					return err
@@ -720,6 +780,7 @@ func (tr *tracker) velocityCmd() *cobra.Command {
 			return nil
 		},
 	}
+	tr.projectFlag(cmd, oneProjectHelp)
 	cmd.Flags().IntVar(&weeks, "weeks", 8, "how many weeks back, including this one")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON")
 	return cmd

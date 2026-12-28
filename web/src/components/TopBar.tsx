@@ -7,7 +7,7 @@ import { AccountMenu } from "./AccountMenu";
 const APPLE = /Mac|iPhone|iPad/.test(navigator.platform);
 
 // TopBar is what every page has: search, a new task, and the account.
-export function TopBar({ meta, onSearch, onCreate, onError }: { meta: Meta | null; onSearch: () => void; onCreate: () => void; onError: (msg: string) => void }) {
+export function TopBar({ meta, canCreate, onSearch, onCreate, onError }: { meta: Meta | null; canCreate: boolean; onSearch: () => void; onCreate: () => void; onError: (msg: string) => void }) {
   return (
     <header className="z-20 flex h-13 shrink-0 items-center gap-2 border-b bg-background px-3">
       <SidebarTrigger />
@@ -20,7 +20,7 @@ export function TopBar({ meta, onSearch, onCreate, onError }: { meta: Meta | nul
           Search
           <kbd className="ml-auto hidden font-sans text-xs sm:inline">{APPLE ? "⌘K" : "Ctrl K"}</kbd>
         </Button>
-        <Button onClick={onCreate} disabled={!meta}>
+        <Button onClick={onCreate} disabled={!canCreate}>
           <Plus data-icon="inline-start" /> Create
         </Button>
       </div>

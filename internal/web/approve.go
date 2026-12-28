@@ -122,7 +122,7 @@ func (h *Hosted) exchange(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	h.changed(session{account: a.account, actor: a.actor}, []string{"token create", t.ID, t.Name}, nil)
+	h.changed(session{account: a.account, actor: a.actor}, "", []string{"token create", t.ID, t.Name}, nil)
 	writeJSON(w, http.StatusOK, ExchangeReply{Token: raw})
 }
 

@@ -9,8 +9,8 @@ import (
 	"strings"
 )
 
-// FormatMajor and FormatMinor are the newest tracker format this build
-// reads and writes: the shape of taskroll.json and how the views render. A
+// FormatMajor and FormatMinor are the format a tracker starts with in a
+// repository: the shape of taskroll.json and how the views render. A
 // tracker names its format in taskroll.json, and a missing one means 1.0.
 //
 // The major covers anything an older build could get wrong: how the views
@@ -33,12 +33,34 @@ const (
 	FormatMinor = 2
 )
 
+// A tracker of format 2 belongs to a project with a key, and every record in
+// it, epics included, is named by the key and a number: SHOP-12. It is what
+// a server exports. Format 1, which names an epic by a slug and a task by a
+// series, stays the format a repository starts with, and FormatMajor and
+// SchemaVersion stay its own.
+const (
+	KeyedMajor  = 2
+	KeyedMinor  = 0
+	KeyedSchema = 2
+)
+
+// KeyedFormat is the newest format of a tracker with a project's key.
+var KeyedFormat = Format{KeyedMajor, KeyedMinor}
+
+// newestOf is the newest format this build knows with f's major.
+func newestOf(major int) Format {
+	if major == KeyedMajor {
+		return KeyedFormat
+	}
+	return CurrentFormat
+}
+
 // FormatVersion is the newest major format.
 //
 // Deprecated: use FormatMajor, or CurrentFormat for the minor as well.
 const FormatVersion = FormatMajor
 
-// CurrentFormat is the newest format this build reads and writes.
+// CurrentFormat is the newest format of a tracker without a project's key.
 var CurrentFormat = Format{FormatMajor, FormatMinor}
 
 // minorSetting is an optional settings key a minor of FormatMajor added. A
@@ -81,7 +103,7 @@ func (f Format) Less(g Format) bool {
 
 // NewerMinor reports whether f is this build's major with a minor it does
 // not know: readable, but with settings this build ignores.
-func (f Format) NewerMinor() bool { return f.Major == FormatMajor && f.Minor > FormatMinor }
+func (f Format) NewerMinor() bool { return f.Major <= KeyedMajor && newestOf(f.Major).Less(f) }
 
 // formatShape is MAJOR or MAJOR.MINOR, without leading zeros, so each
 // format has one spelling.

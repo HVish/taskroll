@@ -17,10 +17,13 @@ type change[T any] struct {
 }
 
 type editRequest struct {
+	// Project takes the item to another project, to the epic Epic names there.
+	Project     *change[string]   `json:"project,omitempty"`
 	Epic        *change[string]   `json:"epic,omitempty"`
 	Title       *change[string]   `json:"title,omitempty"`
 	Description *change[string]   `json:"description,omitempty"`
 	Size        *change[string]   `json:"size,omitempty"`
+	Component   *change[string]   `json:"component,omitempty"`
 	Labels      *change[[]string] `json:"labels,omitempty"`
 	Depends     *change[[]string] `json:"depends,omitempty"`
 }
@@ -59,6 +62,9 @@ func (q editRequest) edit() (e taskroll.Edit, args []string) {
 			}
 		}
 	}
+	if q.Project != nil {
+		args = append(args, "--project="+q.Project.To)
+	}
 	if q.Epic != nil {
 		e.Epic = q.Epic.To
 		args = append(args, "--epic="+q.Epic.To)
@@ -66,6 +72,7 @@ func (q editRequest) edit() (e taskroll.Edit, args []string) {
 	text("title", q.Title, &e.Title)
 	text("description", q.Description, &e.Description)
 	text("size", q.Size, &e.Size)
+	text("component", q.Component, &e.Component)
 	list("label", q.Labels, &e.Labels)
 	list("depends", q.Depends, &e.Depends)
 	e.If = q.fresh
@@ -79,10 +86,12 @@ func (q editRequest) fresh(it taskroll.Item, epic string) error {
 		what  string
 		stale bool
 	}{
+		{"project", q.Project != nil && q.Project.From != keyOf(it.ID)},
 		{"epic", q.Epic != nil && q.Epic.From != epic},
 		{"title", q.Title != nil && q.Title.From != it.Title},
 		{"description", q.Description != nil && q.Description.From != it.Description},
 		{"size", q.Size != nil && q.Size.From != it.Size},
+		{"component", q.Component != nil && q.Component.From != it.Component},
 		{"labels", q.Labels != nil && !slices.Equal(q.Labels.From, it.Labels)},
 		{"dependencies", q.Depends != nil && !slices.Equal(q.Depends.From, it.Depends)},
 	} {
@@ -107,13 +116,15 @@ func (s *Server) edit(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnprocessableEntity, errors.New("a task needs an epic"))
 		return
 	}
-	p, err := s.Open()
-	if err != nil {
-		fail(w, http.StatusInternalServerError, err)
+	if req.Project != nil && req.Epic == nil {
+		fail(w, http.StatusUnprocessableEntity, errors.New("choose an epic in the other project"))
 		return
 	}
 	e, args := req.edit()
-	it, err := p.Edit(who(r).actor, r.PathValue("id"), e)
-	s.note(r, err, append([]string{"edit", r.PathValue("id")}, args...)...)
-	s.writeResult(w, it, err)
+	s.change(w, r, func(p *taskroll.Project, id string) (taskroll.Item, error) {
+		if req.Project != nil {
+			return s.of(r).Move(who(r).actor, id, req.Project.To, e)
+		}
+		return p.Edit(who(r).actor, id, e)
+	}, append([]string{"edit", r.PathValue("id")}, args...)...)
 }

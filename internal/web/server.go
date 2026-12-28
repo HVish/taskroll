@@ -43,11 +43,13 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/hvish/taskroll"
+	"github.com/hvish/taskroll/internal/db"
 )
 
 // dist is the built UI (web/ in the repository, built with `pnpm build`);
@@ -73,16 +75,69 @@ const csp = "default-src 'none'; script-src 'self'; style-src 'self'%s; font-src
 // description, which carries the old text and the new.
 const maxBody = 64 << 10
 
+// Projects are what a request may read and change: one tracker, or what an
+// account may see of a database. A handler reaches the records no other way.
+type Projects interface {
+	Projects() ([]*taskroll.Project, error)
+	Project(key string) (*taskroll.Project, error)
+	NewProject(key, name string) error
+	Rename(key, name string) error
+	// Index reads one project, or with no key every one.
+	Index(key string) (*taskroll.Index, []*taskroll.Project, error)
+	// On runs fn on the project of an item, with the id the item has now.
+	On(id string, fn func(p *taskroll.Project, id string) error) error
+	// Move edits an item and takes it to the project key.
+	Move(actor, id, key string, e taskroll.Edit) (taskroll.Item, error)
+}
+
+// tracker is a repository's one project. It has no key to ask for it by.
+type tracker struct {
+	open func() (*taskroll.Project, error)
+}
+
+var errOneProject = errors.New("this board shows one repository's tracker; projects are on a server")
+
+func (t tracker) Project(string) (*taskroll.Project, error) { return t.open() }
+func (t tracker) NewProject(string, string) error           { return errOneProject }
+func (t tracker) Rename(string, string) error               { return errOneProject }
+
+func (t tracker) Projects() ([]*taskroll.Project, error) {
+	p, err := t.open()
+	return []*taskroll.Project{p}, err
+}
+
+func (t tracker) Index(string) (*taskroll.Index, []*taskroll.Project, error) {
+	p, err := t.open()
+	if err != nil {
+		return nil, nil, err
+	}
+	x, err := p.Index()
+	return x, []*taskroll.Project{p}, err
+}
+
+func (t tracker) On(id string, fn func(*taskroll.Project, string) error) error {
+	p, err := t.open()
+	if err != nil {
+		return err
+	}
+	return fn(p, id)
+}
+
+func (t tracker) Move(string, string, string, taskroll.Edit) (taskroll.Item, error) {
+	return taskroll.Item{}, errOneProject
+}
+
 // Server serves one tracker to one person.
 type Server struct {
-	// Open returns the project fresh for each request, so a change made by
-	// the CLI or another agent shows on the next load.
-	Open  func() (*taskroll.Project, error)
-	Actor string
-	token string
-	host  string // the Host every request must name, e.g. 127.0.0.1:7788
+	// projects returns what the request's session may use, fresh for each
+	// one, so a change made by the CLI or another agent shows on the next
+	// load.
+	projects func(s session) Projects
+	Actor    string
+	token    string
+	host     string // the Host every request must name, e.g. 127.0.0.1:7788
 	// changed is told of every write asked for; nil on the local server.
-	changed func(s session, args []string, err error)
+	changed func(s session, project string, args []string, err error)
 }
 
 // session is who a request comes from, and the token its writes must carry.
@@ -101,11 +156,15 @@ func who(r *http.Request) session {
 	return s
 }
 
-func (s *Server) note(r *http.Request, err error, args ...string) {
+func (s *Server) note(r *http.Request, project string, err error, args ...string) {
 	if s.changed != nil {
-		s.changed(who(r), args, err)
+		s.changed(who(r), project, args, err)
 	}
 }
+
+func (s *Server) hosted() bool { return s.changed != nil }
+
+func (s *Server) of(r *http.Request) Projects { return s.projects(who(r)) }
 
 // New makes a server with a fresh session token.
 func New(open func() (*taskroll.Project, error), actor string) (*Server, error) {
@@ -113,7 +172,7 @@ func New(open func() (*taskroll.Project, error), actor string) (*Server, error) 
 	if _, err := rand.Read(b); err != nil {
 		return nil, err
 	}
-	return &Server{Open: open, Actor: actor, token: hex.EncodeToString(b)}, nil
+	return &Server{projects: func(session) Projects { return tracker{open} }, Actor: actor, token: hex.EncodeToString(b)}, nil
 }
 
 // Listen binds the loopback interface; port 0 picks a free port.
@@ -163,6 +222,16 @@ func (s *Server) routes(mux *http.ServeMux) {
 		mux.HandleFunc("GET "+path, s.page)
 	}
 	mux.HandleFunc("GET /items/{id}", s.page)
+	mux.HandleFunc("GET /projects/", func(w http.ResponseWriter, r *http.Request) {
+		if !isPage(r.URL.Path) {
+			http.NotFound(w, r)
+			return
+		}
+		s.page(w, r)
+	})
+	mux.HandleFunc("GET /api/projects", s.listProjects)
+	mux.HandleFunc("POST /api/projects", s.newProject)
+	mux.HandleFunc("POST /api/projects/{key}/rename", s.renameProject)
 	mux.HandleFunc("GET /api/meta", s.meta)
 	mux.HandleFunc("GET /api/items", s.items)
 	mux.HandleFunc("GET /api/items/{id}", s.item)
@@ -272,10 +341,13 @@ func notice(w http.ResponseWriter, status int, title, body string) {
 // viewPaths are the UI's own addresses beside the board at / and the items.
 var viewPaths = []string{"/list", "/epics"}
 
+// projectPath is a view of one project, or of all of them.
+var projectPath = regexp.MustCompile(`^/projects/(all|[A-Z][A-Z0-9]{1,9})(?:/(?:list|epics))?$`)
+
 // isPage reports whether a path is one the application shell answers, so a
 // printed or linked URL with the token lands where it points.
 func isPage(path string) bool {
-	return path == "/" || slices.Contains(viewPaths, path) || (strings.HasPrefix(path, "/items/") && !strings.Contains(path[len("/items/"):], "/"))
+	return path == "/" || slices.Contains(viewPaths, path) || projectPath.MatchString(path) || (strings.HasPrefix(path, "/items/") && !strings.Contains(path[len("/items/"):], "/"))
 }
 
 func (s *Server) valid(t string) bool {
@@ -309,8 +381,14 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 	}
 	nonce := base64.StdEncoding.EncodeToString(b)
 	title := Title("")
-	if p, err := s.Open(); err == nil {
-		title = Title(p.Settings.Name)
+	key := ""
+	if m := projectPath.FindStringSubmatch(r.URL.Path); m != nil {
+		key = m[1]
+	}
+	if key != "" || !s.hosted() {
+		if p, err := s.of(r).Project(key); err == nil {
+			title = Title(p.Settings.Name)
+		}
 	}
 	page := strings.NewReplacer("{{TOKEN}}", who(r).csrf, "{{NONCE}}", nonce, "{{TITLE}}", html.EscapeString(title)).Replace(string(raw))
 	w.Header().Set("Content-Security-Policy", fmt.Sprintf(csp, " 'nonce-"+nonce+"'"))
@@ -338,39 +416,132 @@ func decode(r *http.Request, v any) error {
 
 // Meta is what the forms and filters need to know about the tracker.
 type Meta struct {
-	Name     string                 `json:"name,omitempty"` // the project's, from the settings
-	Actor    string                 `json:"actor"`
-	Hosted   bool                   `json:"hosted,omitempty"` // a shared server: it has sign-out and access tokens
-	Statuses []string               `json:"statuses"`
-	Sizes    []string               `json:"sizes"`
-	Types    []string               `json:"types"`
-	Labels   []string               `json:"labels"`
-	Epics    []taskroll.EpicSummary `json:"epics"`
-	Fields   []taskroll.FieldSpec   `json:"fields"`
-	Markers  []taskroll.MarkerSpec  `json:"markers"`
-	Series   map[string][]string    `json:"series"` // epic id -> id prefixes its tasks use, most used first
+	Name     string        `json:"name,omitempty"`     // the project's, from the settings
+	Project  string        `json:"project,omitempty"`  // its key; none when the answer is for all of them
+	Projects []ProjectInfo `json:"projects,omitempty"` // on a shared server
+	Actor    string        `json:"actor"`
+	Hosted   bool          `json:"hosted,omitempty"` // a shared server: it has sign-out and access tokens
+	Statuses []string      `json:"statuses"`
+	Sizes    []string      `json:"sizes"`
+	Types    []string      `json:"types"`
+	Labels   []string      `json:"labels"`
+	// Components are the ones in use; nil where tasks have none.
+	Components []string              `json:"components,omitempty"`
+	Epics      []EpicInfo            `json:"epics"`
+	Fields     []taskroll.FieldSpec  `json:"fields"`
+	Markers    []taskroll.MarkerSpec `json:"markers"`
+	Series     map[string][]string   `json:"series"` // epic id -> id prefixes its tasks use, most used first
+}
+
+// EpicInfo is a live epic and the key of its project.
+type EpicInfo struct {
+	taskroll.EpicSummary
+	Project string `json:"project,omitempty"`
+}
+
+// ProjectInfo is a project as the list of them shows it.
+type ProjectInfo struct {
+	Key  string `json:"key"`
+	Name string `json:"name"`
+}
+
+// ProjectInfos lists projects.
+func ProjectInfos(in []*taskroll.Project) []ProjectInfo {
+	out := []ProjectInfo{}
+	for _, p := range in {
+		out = append(out, ProjectInfo{p.Settings.Key, p.Settings.Name})
+	}
+	return out
+}
+
+func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
+	all, err := s.of(r).Projects()
+	if err != nil {
+		failed(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ProjectInfos(all))
+}
+
+func (s *Server) newProject(w http.ResponseWriter, r *http.Request) {
+	var req ProjectInfo
+	if err := decode(r, &req); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	err := s.of(r).NewProject(req.Key, req.Name)
+	s.note(r, req.Key, err, "project", "new", req.Key, "--name="+req.Name)
+	s.writeProject(w, r, req.Key, err)
+}
+
+func (s *Server) renameProject(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := decode(r, &req); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	key := r.PathValue("key")
+	err := s.of(r).Rename(key, req.Name)
+	s.note(r, key, err, "project", "rename", key, "--name="+req.Name)
+	s.writeProject(w, r, key, err)
+}
+
+func (s *Server) writeProject(w http.ResponseWriter, r *http.Request, key string, err error) {
+	if err != nil {
+		unprocessable(w, err)
+		return
+	}
+	p, err := s.of(r).Project(key)
+	if err != nil {
+		failed(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ProjectInfos([]*taskroll.Project{p})[0])
 }
 
 func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
-	p, x, err := s.index()
+	key := r.URL.Query().Get("project")
+	x, in, err := s.of(r).Index(key)
 	if err != nil {
-		fail(w, http.StatusInternalServerError, err)
+		failed(w, err)
 		return
 	}
-	m := Meta{Name: p.Settings.Name, Actor: who(r).actor, Hosted: s.changed != nil, Statuses: taskroll.Statuses, Fields: p.Settings.Epic.Fields, Markers: p.Settings.Epic.Markers, Series: map[string][]string{}}
-	for _, z := range p.Settings.Sizes {
-		m.Sizes = append(m.Sizes, z.Name)
+	m := Meta{Actor: who(r).actor, Hosted: s.hosted(), Statuses: taskroll.Statuses, Series: map[string][]string{}, Sizes: []string{}}
+	if s.hosted() {
+		all, err := s.of(r).Projects()
+		if err != nil {
+			failed(w, err)
+			return
+		}
+		m.Projects = ProjectInfos(all)
 	}
+	if key != "" || !s.hosted() {
+		p := in[0].Settings
+		m.Name, m.Project, m.Fields, m.Markers = p.Name, p.Key, p.Epic.Fields, p.Epic.Markers
+	}
+	for _, p := range in {
+		for _, z := range p.Settings.Sizes {
+			if !slices.Contains(m.Sizes, z.Name) {
+				m.Sizes = append(m.Sizes, z.Name)
+			}
+		}
+	}
+	components := map[string]bool{}
 	labels := map[string]bool{}
 	types := map[string]bool{}
 	for _, f := range x.Files {
 		uses := map[string]int{}
 		for _, it := range f.Items {
 			types[it.Type] = true
+			if it.Component != "" {
+				components[it.Component] = true
+			}
 			for _, l := range it.Labels {
 				labels[l] = true
 			}
-			if f.IsEpic() {
+			if f.IsEpic() && keyOf(f.Epic.ID) == "" { // where an id is asked for
 				if pre := taskroll.Prefix(it.ID); pre != "" {
 					uses[pre]++
 				}
@@ -390,27 +561,35 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
 	for t := range types {
 		m.Types = append(m.Types, t)
 	}
+	m.Components = slices.Sorted(maps.Keys(components))
 	slices.Sort(m.Labels)
 	slices.Sort(m.Types)
 	for _, e := range x.Epics() {
 		if e.Archived == "" {
-			m.Epics = append(m.Epics, e)
+			m.Epics = append(m.Epics, EpicInfo{e, keyOf(e.ID)})
 		}
 	}
 	writeJSON(w, http.StatusOK, m)
 }
 
+// keyOf is the key of the project an id belongs to, "" in a repository's
+// tracker of format 1.
+func keyOf(id string) string {
+	key, _, _ := taskroll.Keyed(id)
+	return key
+}
+
 // Epic is a live epic as the epics view shows it.
 type Epic struct {
-	taskroll.EpicSummary
+	EpicInfo
 	Active int    `json:"active"` // in progress or in review
 	Intro  string `json:"intro,omitempty"`
 }
 
-func (s *Server) epics(w http.ResponseWriter, _ *http.Request) {
-	_, x, err := s.index()
+func (s *Server) epics(w http.ResponseWriter, r *http.Request) {
+	x, _, err := s.of(r).Index(r.URL.Query().Get("project"))
 	if err != nil {
-		fail(w, http.StatusInternalServerError, err)
+		failed(w, err)
 		return
 	}
 	intro, active := map[string]string{}, map[string]int{}
@@ -425,7 +604,7 @@ func (s *Server) epics(w http.ResponseWriter, _ *http.Request) {
 	out := []Epic{}
 	for _, e := range x.Epics() {
 		if e.Archived == "" {
-			out = append(out, Epic{e, active[e.ID], intro[e.ID]})
+			out = append(out, Epic{EpicInfo{e, keyOf(e.ID)}, active[e.ID], intro[e.ID]})
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -435,6 +614,8 @@ func (s *Server) epics(w http.ResponseWriter, _ *http.Request) {
 type Row struct {
 	taskroll.Item
 	Epic       string   `json:"epic"`
+	Project    string   `json:"project,omitempty"` // the key of its project
+	Former     []string `json:"former,omitempty"`  // the ids it had in other projects
 	Ready      bool     `json:"ready"`
 	BlockedBy  []string `json:"blocked_by,omitempty"`
 	Conditions []string `json:"conditions,omitempty"`
@@ -446,9 +627,11 @@ type Row struct {
 	URL  string            `json:"url,omitempty"` // where the item reads in a repository browser
 }
 
-func rowFor(p *taskroll.Project, x *taskroll.Index, it taskroll.Item) Row {
+func rowFor(in []*taskroll.Project, x *taskroll.Index, it taskroll.Item) Row {
+	key := keyOf(it.ID)
+	p := in[max(0, slices.IndexFunc(in, func(p *taskroll.Project) bool { return p.Settings.Key == key }))]
 	ids, prose := x.Blockers(it)
-	r := Row{Item: it, Epic: x.EpicOf(it.ID), Ready: x.Ready(it), Dependents: x.Dependents(it.ID), URL: p.URL(x, it)}
+	r := Row{Item: it, Epic: x.EpicOf(it.ID), Ready: x.Ready(it), Dependents: x.Dependents(it.ID), Project: key, Former: x.Former(it.ID), URL: p.URL(x, it)}
 	if it.Open() {
 		r.BlockedBy, r.Conditions = ids, prose
 	}
@@ -463,24 +646,51 @@ func rowFor(p *taskroll.Project, x *taskroll.Index, it taskroll.Item) Row {
 	return r
 }
 
-func (s *Server) index() (*taskroll.Project, *taskroll.Index, error) {
-	p, err := s.Open()
-	if err != nil {
-		return nil, nil, err
-	}
-	x, err := p.Index()
-	return p, x, err
+// readItem reads the item an id leads to, with the project it is in.
+func readItem(all Projects, id string) (row Row, err error) {
+	err = all.On(id, func(p *taskroll.Project, id string) error {
+		x, in, err := all.Index(p.Settings.Key)
+		if err != nil {
+			return err
+		}
+		it, ok := x.Get(id)
+		if !ok {
+			return &taskroll.NoItemError{ID: id}
+		}
+		row = rowFor(in, x, it)
+		return nil
+	})
+	return row, err
 }
 
-// items lists with the CLI's filters: type, status, epic, label, size and
-// text repeat or take commas; ready, blocked and all are flags.
-func (s *Server) items(w http.ResponseWriter, r *http.Request) {
-	p, x, err := s.index()
-	if err != nil {
-		fail(w, http.StatusInternalServerError, err)
+// failed answers a read that did not work.
+func failed(w http.ResponseWriter, err error) {
+	status := http.StatusInternalServerError
+	if noItem, noProject := (*taskroll.NoItemError)(nil), (*db.NoProjectError)(nil); errors.As(err, &noItem) || errors.As(err, &noProject) {
+		status = http.StatusNotFound
+	}
+	fail(w, status, err)
+}
+
+// unprocessable answers a write that did not work, which is the client's to
+// fix.
+func unprocessable(w http.ResponseWriter, err error) {
+	if noProject := (*db.NoProjectError)(nil); errors.As(err, &noProject) {
+		failed(w, err)
 		return
 	}
+	fail(w, http.StatusUnprocessableEntity, err)
+}
+
+// items lists with the CLI's filters: type, status, epic, label, component,
+// size and text repeat or take commas; ready, blocked and all are flags.
+func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	x, in, err := s.of(r).Index(q.Get("project"))
+	if err != nil {
+		failed(w, err)
+		return
+	}
 	list := func(k string) []string {
 		var out []string
 		for _, v := range q[k] {
@@ -493,7 +703,7 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 		return out
 	}
 	f := taskroll.Filter{
-		Types: list("type"), Statuses: list("status"), Epics: list("epic"), Labels: list("label"), Sizes: list("size"),
+		Types: list("type"), Statuses: list("status"), Epics: list("epic"), Labels: list("label"), Sizes: list("size"), Components: list("component"),
 		Text: q.Get("text"), Ready: q.Get("ready") == "1", Blocked: q.Get("blocked") == "1", All: q.Get("all") == "1",
 	}
 	for _, st := range f.Statuses {
@@ -504,53 +714,59 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 	}
 	rows := []Row{}
 	for _, it := range x.List(f) {
-		rows = append(rows, rowFor(p, x, it))
+		rows = append(rows, rowFor(in, x, it))
 	}
 	writeJSON(w, http.StatusOK, rows)
 }
 
 func (s *Server) item(w http.ResponseWriter, r *http.Request) {
-	p, x, err := s.index()
+	row, err := readItem(s.of(r), r.PathValue("id"))
 	if err != nil {
-		fail(w, http.StatusInternalServerError, err)
+		failed(w, err)
 		return
 	}
-	it, ok := x.Get(r.PathValue("id"))
-	if !ok {
-		fail(w, http.StatusNotFound, fmt.Errorf("no item %s", r.PathValue("id")))
-		return
-	}
-	writeJSON(w, http.StatusOK, rowFor(p, x, it))
+	writeJSON(w, http.StatusOK, row)
+}
+
+// change runs a write on the item the request names and answers with it.
+func (s *Server) change(w http.ResponseWriter, r *http.Request, fn func(p *taskroll.Project, id string) (taskroll.Item, error), args ...string) {
+	var it taskroll.Item
+	key := ""
+	err := s.of(r).On(r.PathValue("id"), func(p *taskroll.Project, id string) (err error) {
+		key = p.Settings.Key
+		it, err = fn(p, id)
+		return err
+	})
+	s.note(r, key, err, args...)
+	s.writeResult(w, r, it, err)
 }
 
 // writeResult answers a write: the record as it now reads, or why not.
 // Validation failures are the client's to fix; anything else is ours. An
 // edit begun from a value that has changed since gets the item as it is now.
-func (s *Server) writeResult(w http.ResponseWriter, it taskroll.Item, err error) {
+func (s *Server) writeResult(w http.ResponseWriter, r *http.Request, it taskroll.Item, err error) {
 	if stale := (*staleError)(nil); errors.As(err, &stale) {
 		body := map[string]any{"error": err.Error()}
-		if p, x, err := s.index(); err == nil {
-			if now, ok := x.Get(stale.id); ok {
-				body["item"] = rowFor(p, x, now)
-			}
+		if row, err := readItem(s.of(r), stale.id); err == nil {
+			body["item"] = row
 		}
 		writeJSON(w, http.StatusConflict, body)
 		return
 	}
 	if err != nil {
-		status := http.StatusUnprocessableEntity
 		if errors.Is(err, taskroll.ErrNotInitialised) {
-			status = http.StatusConflict
+			fail(w, http.StatusConflict, err)
+			return
 		}
-		fail(w, status, err)
+		unprocessable(w, err)
 		return
 	}
-	p, x, err := s.index()
+	row, err := readItem(s.of(r), it.ID)
 	if err != nil {
-		fail(w, http.StatusInternalServerError, err)
+		failed(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, rowFor(p, x, it))
+	writeJSON(w, http.StatusOK, row)
 }
 
 func (s *Server) setStatus(w http.ResponseWriter, r *http.Request) {
@@ -563,21 +779,17 @@ func (s *Server) setStatus(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
-	p, err := s.Open()
-	if err != nil {
-		fail(w, http.StatusInternalServerError, err)
-		return
-	}
-	store := p.Store(who(r).actor)
-	store.If = func(it taskroll.Item, _ string) error {
-		if req.From != nil && *req.From != it.Status {
-			return &staleError{it.ID, "status"}
+	id := r.PathValue("id")
+	s.change(w, r, func(p *taskroll.Project, id string) (taskroll.Item, error) {
+		store := p.Store(who(r).actor)
+		store.If = func(it taskroll.Item, _ string) error {
+			if req.From != nil && *req.From != it.Status {
+				return &staleError{it.ID, "status"}
+			}
+			return nil
 		}
-		return nil
-	}
-	it, err := store.SetStatus(r.PathValue("id"), req.Status, req.On)
-	s.note(r, err, "status", r.PathValue("id"), req.Status, "--on="+req.On)
-	s.writeResult(w, it, err)
+		return store.SetStatus(id, req.Status, req.On)
+	}, "status", id, req.Status, "--on="+req.On)
 }
 
 func (s *Server) comment(w http.ResponseWriter, r *http.Request) {
@@ -588,28 +800,25 @@ func (s *Server) comment(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
-	p, err := s.Open()
-	if err != nil {
-		fail(w, http.StatusInternalServerError, err)
-		return
-	}
-	it, err := p.Store(who(r).actor).Comment(r.PathValue("id"), req.Body)
-	s.note(r, err, "comment", r.PathValue("id"), "--body="+req.Body)
-	s.writeResult(w, it, err)
+	s.change(w, r, func(p *taskroll.Project, id string) (taskroll.Item, error) {
+		return p.Store(who(r).actor).Comment(id, req.Body)
+	}, "comment", r.PathValue("id"), "--body="+req.Body)
 }
 
 func (s *Server) addTask(w http.ResponseWriter, r *http.Request) {
-	var req taskroll.NewTask
+	var req struct {
+		taskroll.NewTask
+		Project string `json:"project,omitempty"`
+	}
 	if err := decode(r, &req); err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
-	p, err := s.Open()
-	if err != nil {
-		fail(w, http.StatusInternalServerError, err)
-		return
+	p, err := s.of(r).Project(req.Project)
+	var it taskroll.Item
+	if err == nil {
+		it, err = p.AddTask(who(r).actor, req.NewTask)
 	}
-	it, err := p.AddTask(who(r).actor, req)
-	s.note(r, err, "add", it.ID, "--epic="+req.Epic, "--title="+req.Title)
-	s.writeResult(w, it, err)
+	s.note(r, req.Project, err, "add", it.ID, "--epic="+req.Epic, "--title="+req.Title)
+	s.writeResult(w, r, it, err)
 }

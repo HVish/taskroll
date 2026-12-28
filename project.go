@@ -73,7 +73,7 @@ func (p *Project) Store(actor string) *Store {
 	if p.Records != nil {
 		return &Store{Records: p.Records, Actor: actor, Now: p.now}
 	}
-	return &Store{Dir: p.Dir, Actor: actor, Now: p.now, Render: p.RenderAll}
+	return &Store{Dir: p.Dir, Actor: actor, Now: p.now, Render: p.RenderAll, next: p.nextKeyed}
 }
 
 // Snapshot is every record, loaded once for a render or a query.
@@ -109,6 +109,9 @@ func (p *Project) URL(x *Index, it Item) string {
 	if base == "" {
 		return ""
 	}
+	if it.Type == TypeEpic {
+		return base + "/epics/" + it.ID + ".md"
+	}
 	if epic := x.EpicOf(it.ID); epic != "" {
 		return base + "/epics/" + epic + ".md#" + Anchor(it.ID)
 	}
@@ -118,8 +121,8 @@ func (p *Project) URL(x *Index, it Item) string {
 	return ""
 }
 
-// LiveEpics are the epics that are not tombstones, in file-name order,
-// which is the order views list them in.
+// LiveEpics are the epics that are not tombstones, in the order views list
+// them: by file name, or by number where that is all of the name.
 func (s *Snapshot) LiveEpics() []*File {
 	var out []*File
 	for _, f := range s.Files {
@@ -127,12 +130,17 @@ func (s *Snapshot) LiveEpics() []*File {
 			out = append(out, f)
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return EpicFileName(out[i]) < EpicFileName(out[j]) })
+	sort.SliceStable(out, func(i, j int) bool {
+		if s.Settings.Key != "" {
+			return out[i].Number() < out[j].Number()
+		}
+		return EpicFileName(out[i]) < EpicFileName(out[j])
+	})
 	return out
 }
 
 // Entries returns one collection's records that have files (every status
-// but dropped), in file-name order.
+// but dropped), in file-name order, or by number as LiveEpics does.
 func (s *Snapshot) Entries(c CollectionSpec) []Item {
 	var out []Item
 	for _, f := range s.Files {
@@ -145,7 +153,14 @@ func (s *Snapshot) Entries(c CollectionSpec) []Item {
 			}
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	sort.SliceStable(out, func(i, j int) bool {
+		_, a, okA := Keyed(out[i].ID)
+		_, b, okB := Keyed(out[j].ID)
+		if s.Settings.Key != "" && okA && okB {
+			return a < b
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out
 }
 
@@ -241,7 +256,7 @@ func WriteIfChanged(path string, want []byte, check bool) (bool, error) {
 // Format rewrites every record file in canonical form, or with check only
 // reports the ones that are not.
 func (p *Project) Format(check bool) ([]string, error) {
-	files, err := Load(p.Dir)
+	files, err := p.files()
 	if err != nil {
 		return nil, err
 	}
@@ -263,9 +278,30 @@ func (p *Project) Format(check bool) ([]string, error) {
 
 // Index loads the records for querying.
 func (p *Project) Index() (*Index, error) {
+	if p.Records != nil {
+		files, links, err := p.Records.Load()
+		if err != nil {
+			return nil, err
+		}
+		if err := Check(files); err != nil {
+			return nil, err
+		}
+		return LinkedIndex(files, links), nil
+	}
 	s, err := p.Load()
 	if err != nil {
 		return nil, err
 	}
-	return NewIndex(s.Files, nil), nil
+	if !p.keyed() {
+		return NewIndex(s.Files, nil), nil
+	}
+	archived, err := p.ArchivedIDs()
+	if err != nil {
+		return nil, err
+	}
+	links := Links{Items: map[string]Link{}}
+	for id := range archived {
+		links.Items[id] = Link{ID: id} // only finished work is archived
+	}
+	return LinkedIndex(s.Files, links), nil
 }

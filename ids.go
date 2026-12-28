@@ -17,6 +17,36 @@ var (
 	jsonID      = regexp.MustCompile(`"?id"?:\s*"?([A-Za-z]+-[0-9.]+)"?`)
 )
 
+// issuedPattern finds where a file records that an id, whose own pattern is
+// put for ID, was given out by a project's key: a record, a task line in an
+// archived epic (with its markup escaped or not), a dropped task of one, and
+// the note of a task that moved away. Other mentions do not count, because
+// the numbers have no end: a stray SHOP-20261231 in a description would use
+// up everything before it.
+const issuedPattern = `(^[{]"id":"|</a>[*][*]|u003e[*][*]|"body":"Moved )ID|[{,]"ID":"` + StatusDropped + `"`
+
+var issuedID = regexp.MustCompile(`(?m)` + strings.ReplaceAll(issuedPattern, "ID", "("+keyedPattern+`)\b`))
+
+func issuedIn(text string, add func(id string)) {
+	for _, m := range issuedID.FindAllStringSubmatch(text, -1) {
+		add(m[2] + m[3]) // whichever matched
+	}
+}
+
+// ArchivedIDs are the ids of what was archived in a tracker of format 2: the
+// entries, the epics and the epics' tasks.
+func (p *Project) ArchivedIDs() (map[string]bool, error) {
+	archives, err := p.archives()
+	if err != nil {
+		return nil, err
+	}
+	ids := map[string]bool{}
+	for _, text := range archives {
+		issuedIn(text, func(id string) { ids[id] = true })
+	}
+	return ids, nil
+}
+
 // UsedIDs collects every id the tracker has ever issued: every record
 // (dropped ones included, since their ids stay spent), the quarterly archive,
 // which holds archived epics' tasks and closed entries, and whatever the
@@ -38,14 +68,32 @@ func (p *Project) usedIn(files []*File) (map[string]bool, error) {
 			used[it.ID] = true
 		}
 	}
-	archives, err := p.archives()
-	if err != nil {
-		return nil, err
-	}
-	for _, text := range archives {
-		for _, re := range []*regexp.Regexp{boldID, jsonID} {
-			for _, m := range re.FindAllStringSubmatch(text, -1) {
-				used[m[1]] = true
+	switch {
+	case p.Records != nil: // which counts for itself
+	case p.keyed():
+		archived, err := p.ArchivedIDs()
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(used, archived)
+		// A task that went to another project left its id spent.
+		for _, f := range files {
+			for _, c := range f.Epic.Comments {
+				if m := movedAwayNote.FindStringSubmatch(c.Body); m != nil {
+					used[m[1]] = true
+				}
+			}
+		}
+	default:
+		archives, err := p.archives()
+		if err != nil {
+			return nil, err
+		}
+		for _, text := range archives {
+			for _, re := range []*regexp.Regexp{boldID, jsonID} {
+				for _, m := range re.FindAllStringSubmatch(text, -1) {
+					used[m[1]] = true
+				}
 			}
 		}
 	}
@@ -61,9 +109,6 @@ func (p *Project) usedIn(files []*File) (map[string]bool, error) {
 
 // archives returns the text of the archive, in as many pieces as it is kept.
 func (p *Project) archives() ([]string, error) {
-	if p.Records != nil {
-		return p.Records.Archived()
-	}
 	paths, err := filepath.Glob(filepath.Join(p.Dir, "archive", "*"))
 	if err != nil {
 		return nil, err
@@ -85,17 +130,52 @@ func (p *Project) elsewhere() (map[string]bool, error) {
 	if p.Records != nil {
 		return nil, nil
 	}
+	if p.keyed() {
+		return elsewhereIDs(p.Dir, strings.ReplaceAll(issuedPattern, "ID", p.Settings.Key+"-[1-9][0-9]*"), issuedIn)
+	}
 	return ElsewhereIDs(p.Dir)
+}
+
+// nextKeyed is the next id of a tracker with a project's key: one past every
+// number given out, here and on every other branch and worktree. A server
+// keeps a counter instead.
+func (p *Project) nextKeyed(files []*File) (string, error) {
+	used, err := p.usedIn(files)
+	if err != nil {
+		return "", err
+	}
+	elsewhere, err := p.elsewhere()
+	if err != nil {
+		return "", err
+	}
+	maps.Copy(used, elsewhere)
+	return fmt.Sprintf("%s-%d", p.Settings.Key, highestKeyed(used, p.Settings.Key)+1), nil
+}
+
+func highestKeyed(ids map[string]bool, key string) int {
+	highest := 0
+	for id := range ids {
+		if k, n, ok := Keyed(id); ok && k == key {
+			highest = max(highest, n)
+		}
+	}
+	return highest
 }
 
 // NextID returns one past the highest whole number a series has ever issued.
 // It does not fill gaps: an id that has been used is spent. It also counts
 // past every id another branch or worktree holds, so two branches filing
 // into one series at once get different numbers.
+//
+// In a tracker with a project's key there are no series, and series is
+// ignored.
 func (p *Project) NextID(series string) (string, error) {
 	files, err := p.files()
 	if err != nil {
 		return "", err
+	}
+	if p.keyed() {
+		return p.nextKeyed(files)
 	}
 	return p.nextIn(files, series)
 }
@@ -161,7 +241,11 @@ func (p *Project) MergeReserved() (map[string]bool, error) {
 	used, err := p.UsedIDs()
 	if err != nil {
 		used = map[string]bool{}
-		if err := scanIDs(p.Dir, used); err != nil {
+		find := idsIn
+		if p.keyed() {
+			find = issuedIn
+		}
+		if err := scanIDs(p.Dir, find, used); err != nil {
 			return nil, err
 		}
 		if p.Reserved != nil {
@@ -172,7 +256,7 @@ func (p *Project) MergeReserved() (map[string]bool, error) {
 			maps.Copy(used, more)
 		}
 	}
-	elsewhere, err := ElsewhereIDs(p.Dir)
+	elsewhere, err := p.elsewhere()
 	if err != nil {
 		return nil, err
 	}

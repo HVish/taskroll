@@ -68,7 +68,7 @@ func serverArg(args []string) (string, error) {
 	if len(args) == 1 {
 		return taskroll.ServerURL(args[0])
 	}
-	if s := serverHere(); s != "" {
+	if s := serverHere().Server; s != "" {
 		return s, nil
 	}
 	return "", errors.New("this repository names no server; give its address")
@@ -109,7 +109,7 @@ func loginCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			who, err := send(cmd.Context(), server, token, []string{"whoami"})
+			who, err := send(cmd.Context(), server, token, web.CommandRequest{Args: []string{"whoami"}})
 			if err != nil {
 				return err
 			}

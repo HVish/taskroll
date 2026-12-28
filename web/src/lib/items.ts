@@ -9,7 +9,7 @@ export function findItems(rows: Row[], text: string): Row[] {
   const typed = text.trim().toLowerCase();
   const words = typed.split(/\s+/);
   const found = rows.filter((r) => {
-    const hay = `${r.id} ${r.title}`.toLowerCase();
+    const hay = `${r.id} ${r.title} ${r.former?.join(" ") ?? ""}`.toLowerCase();
     return words.every((w) => hay.includes(w));
   });
   const rank = (r: Row) => (typed && r.id.toLowerCase().startsWith(typed) ? 0 : 1);

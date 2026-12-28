@@ -7,11 +7,16 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { api, type Meta, type Row } from "@/lib/api";
 import { EpicIcon } from "@/lib/epics";
+import { useProjectMeta } from "@/lib/meta";
+import { cn } from "@/lib/utils";
+import { EpicCommand } from "./EpicsView";
 import { MarkdownEditor } from "./MarkdownEditor";
+import { ProjectSelect } from "./ProjectDialogs";
 
 interface Props {
   open: boolean;
   meta: Meta;
+  defaultProject: string; // on a hosted server
   defaultEpic: string;
   onOpenChange: (open: boolean) => void;
   onCreated: (row: Row) => void;
@@ -19,13 +24,20 @@ interface Props {
 
 const NONE = "__none";
 
-export function NewTaskDialog({ open, meta, defaultEpic, onOpenChange, onCreated }: Props) {
-  const epics = meta.epics ?? [];
+export function NewTaskDialog({ open, meta: page, defaultProject, defaultEpic, onOpenChange, onCreated }: Props) {
+  const [project, setProject] = useState(defaultProject);
+  const own = useProjectMeta((open && project) || undefined, page);
+  const meta = own ?? page;
+  // Where ids are made of a project's key there is no prefix to choose, and
+  // tasks can have a component.
+  const keyed = meta.hosted || !!meta.project;
+  const epics = own?.epics ?? [];
   const [epic, setEpic] = useState("");
   const [series, setSeries] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [size, setSize] = useState(NONE);
+  const [component, setComponent] = useState("");
   const [depends, setDepends] = useState("");
   const [fields, setFields] = useState<Record<string, string>>({});
   const [markers, setMarkers] = useState<string[]>([]);
@@ -41,7 +53,9 @@ export function NewTaskDialog({ open, meta, defaultEpic, onOpenChange, onCreated
 
   useEffect(() => {
     if (!open) return;
-    pickEpic(defaultEpic || epics[0]?.id || "");
+    setProject(defaultProject);
+    if (own && (!page.hosted || own.project === defaultProject)) pickEpic(epics.some((e) => e.id === defaultEpic) || !page.hosted ? defaultEpic || epics[0]?.id || "" : (epics[0]?.id ?? ""));
+    setComponent("");
     setTitle("");
     setDescription("");
     setSize(NONE);
@@ -53,14 +67,25 @@ export function NewTaskDialog({ open, meta, defaultEpic, onOpenChange, onCreated
     setError("");
   }, [open]);
 
+  // Another project has its own epics, sizes and fields.
+  useEffect(() => {
+    if (!open || !page.hosted || !own || epics.some((e) => e.id === epic)) return;
+    pickEpic((epics.find((e) => e.id === defaultEpic) ?? epics[0])?.id ?? "");
+    setSize(NONE);
+    setFields({});
+    setMarkers([]);
+  }, [open, own]);
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError("");
     try {
       const row = await api.addTask({
+        project: project || undefined,
         epic,
-        series: series.trim(),
+        series: keyed ? undefined : series.trim(),
+        component: component.trim() || undefined,
         title: title.trim(),
         description: description.trim() || undefined,
         size: size === NONE ? undefined : size,
@@ -93,18 +118,27 @@ export function NewTaskDialog({ open, meta, defaultEpic, onOpenChange, onCreated
         <form onSubmit={submit} className="flex min-w-0 flex-col gap-5">
           <DialogHeader>
             <DialogTitle>Create task</DialogTitle>
-            <DialogDescription>It gets the next free number after its ID prefix.</DialogDescription>
+            <DialogDescription>{keyed ? "It gets the next number of its project." : "It gets the next free number after its ID prefix."}</DialogDescription>
           </DialogHeader>
-          {epics.length === 0 ? (
+          {page.hosted && (
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <Label htmlFor="t-project">Project</Label>
+              <ProjectSelect id="t-project" projects={page.projects ?? []} value={project} onChange={setProject} />
+            </div>
+          )}
+          {!own ? (
+            <p className="text-sm text-muted-foreground">Loading</p>
+          ) : epics.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              There are no epics yet. Create one with <code className="font-mono">taskroll epic new</code>.
+              There are no epics yet. Create one with <EpicCommand project={project} />.
             </p>
           ) : (
             <>
-              <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_8rem]">
+              <div className={cn("grid gap-3", keyed ? "sm:grid-cols-[minmax(0,1fr)_12rem]" : "sm:grid-cols-[minmax(0,1fr)_8rem]")}>
                 <div className="flex min-w-0 flex-col gap-1.5">
                   <Label htmlFor="t-epic">Epic</Label>
-                  <Select value={epic} onValueChange={pickEpic}>
+                  {/* The select reports "" when the epics it lists change. */}
+                  <Select value={epic} onValueChange={(v) => v && pickEpic(v)}>
                     <SelectTrigger id="t-epic" className="w-full">
                       <SelectValue placeholder="Choose an epic" />
                     </SelectTrigger>
@@ -117,10 +151,22 @@ export function NewTaskDialog({ open, meta, defaultEpic, onOpenChange, onCreated
                     </SelectContent>
                   </Select>
                 </div>
-                <div className="flex min-w-0 flex-col gap-1.5">
-                  <Label htmlFor="t-series">ID prefix</Label>
-                  <Input id="t-series" required pattern="[A-Za-z]+" autoComplete="off" placeholder="PAY" value={series} onChange={(e) => setSeries(e.target.value)} />
-                </div>
+                {keyed ? (
+                  <div className="flex min-w-0 flex-col gap-1.5">
+                    <Label htmlFor="t-component">Component</Label>
+                    <Input id="t-component" list="t-components" autoComplete="off" pattern="[a-z0-9]+(-[a-z0-9]+)*" title="Lower-case words joined by hyphens" placeholder="None" value={component} onChange={(e) => setComponent(e.target.value)} />
+                    <datalist id="t-components">
+                      {(meta.components ?? []).map((c) => (
+                        <option key={c} value={c} />
+                      ))}
+                    </datalist>
+                  </div>
+                ) : (
+                  <div className="flex min-w-0 flex-col gap-1.5">
+                    <Label htmlFor="t-series">ID prefix</Label>
+                    <Input id="t-series" required pattern="[A-Za-z]+" autoComplete="off" placeholder="PAY" value={series} onChange={(e) => setSeries(e.target.value)} />
+                  </div>
+                )}
               </div>
               <div className="flex min-w-0 flex-col gap-1.5">
                 <Label htmlFor="t-title">Title</Label>
@@ -150,7 +196,7 @@ export function NewTaskDialog({ open, meta, defaultEpic, onOpenChange, onCreated
                 </div>
                 <div className="flex min-w-0 flex-col gap-1.5">
                   <Label htmlFor="t-depends">Depends on</Label>
-                  <Input id="t-depends" autoComplete="off" placeholder="PAY-001, a human decision" value={depends} onChange={(e) => setDepends(e.target.value)} />
+                  <Input id="t-depends" autoComplete="off" placeholder={keyed ? `${meta.project ?? "SHOP"}-7, a human decision` : "PAY-001, a human decision"} value={depends} onChange={(e) => setDepends(e.target.value)} />
                 </div>
               </div>
               {(meta.fields ?? []).map((f) => (
@@ -194,7 +240,7 @@ export function NewTaskDialog({ open, meta, defaultEpic, onOpenChange, onCreated
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={busy || epics.length === 0}>
+            <Button type="submit" disabled={busy || epics.length === 0 || !epic}>
               Create
             </Button>
           </DialogFooter>

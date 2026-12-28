@@ -198,6 +198,7 @@ type auditEntry struct {
 	Token   string   `json:"token,omitempty"` // the access token's id
 	Actor   string   `json:"actor"`
 	Via     string   `json:"via"` // board or command
+	Project string   `json:"project,omitempty"`
 	Args    []string `json:"args"`
 	Error   string   `json:"error,omitempty"` // why it was refused
 }

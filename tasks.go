@@ -22,6 +22,8 @@ type NewTask struct {
 	Labels  []string          `json:"labels,omitempty"`
 	Bug     bool              `json:"bug,omitempty"`
 	Blocker bool              `json:"blocker,omitempty"`
+	// Component is the part of the project it is about; format 2.
+	Component string `json:"component,omitempty"`
 
 	Description string `json:"description,omitempty"` // markdown
 }
@@ -105,7 +107,7 @@ func findEpic(files []*File, epic string) (*File, error) {
 		if !f.IsEpic() {
 			continue
 		}
-		if f.Epic.ID == id {
+		if f.Epic.ID == id || f.Epic.Schema == KeyedSchema && strings.EqualFold(f.Epic.ID, id) {
 			if f.Epic.Archived != "" {
 				return nil, fmt.Errorf("epic %q is archived; it takes no new tasks", epic)
 			}
@@ -133,16 +135,33 @@ func (p *Project) AddTask(actor string, t NewTask) (Item, error) {
 	// and then fail to join there.
 	t.ID = strings.ToUpper(t.ID)
 	t.Series = strings.ToUpper(t.Series)
-	if t.ID == "" && t.Series == "" {
+	switch {
+	case p.keyed() && (t.ID != "" || t.Series != ""):
+		return Item{}, fmt.Errorf("an item here gets the next number of its project, %s-N; leave --id and --series out", p.Settings.Key)
+	case !p.keyed() && t.ID == "" && t.Series == "":
 		return Item{}, fmt.Errorf("give either an id or a series to allocate from")
+	case !p.keyed() && t.Component != "":
+		return Item{}, errNoComponents
 	}
 
 	var it Item
 	s := p.Store(actor)
-	err := s.Mutate(func(files []*File) ([]*File, error) {
+	err := s.mutate(func(w *Writing) ([]*File, error) {
+		files := w.Files
 		f, err := findEpic(files, t.Epic)
 		if err != nil {
 			return nil, err
+		}
+		if p.keyed() {
+			for _, l := range []*[]string{&t.Depends, &t.Closes} {
+				if *l, err = w.refs(*l, false); err != nil {
+					return nil, err
+				}
+			}
+			if t.ID, err = w.Next(); err != nil {
+				return nil, err
+			}
+			return p.appendTask(s, f, t, &it)
 		}
 		allocated := t.ID == ""
 		if allocated {
@@ -170,15 +189,47 @@ func (p *Project) AddTask(actor string, t NewTask) (Item, error) {
 				return nil, fmt.Errorf("id %s is already used on another branch or worktree; leave --id off to allocate the next free one", t.ID)
 			}
 		}
-		it = p.taskItem(t)
-		s.Created(&it)
-		if err := it.Validate(); err != nil {
-			return nil, err
-		}
-		f.Items = append(f.Items, it)
-		return []*File{f}, nil
+		return p.appendTask(s, f, t, &it)
 	})
 	return it, err
+}
+
+func (p *Project) appendTask(s *Store, f *File, t NewTask, it *Item) ([]*File, error) {
+	*it = p.taskItem(t)
+	s.Created(it)
+	if err := it.Validate(); err != nil {
+		return nil, err
+	}
+	f.Items = append(f.Items, *it)
+	return []*File{f}, nil
+}
+
+var errNoComponents = fmt.Errorf("components need a tracker of format %s, such as a server's project", KeyedFormat)
+
+// refs spells references as they are stored in a tracker of format 2: by the
+// id an item goes by now. Where every project can be asked, an entry that
+// starts with an id must lead to an item. Whoever may not see one is told the
+// same as if there were none, and nothing is stored that would later show
+// them which it was. With lenient, one that leads nowhere stays as it is.
+func (w *Writing) refs(entries []string, lenient bool) ([]string, error) {
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		e = strings.TrimSpace(e)
+		if up := strings.ToUpper(e); keyedID.MatchString(up) {
+			e = up
+		}
+		if id, ok := KeyedRef(e); ok && w.Find != nil {
+			now, found := w.Find(id)
+			if !found && !lenient {
+				return nil, fmt.Errorf("%w; a condition in words must not start with an id", &NoItemError{id})
+			}
+			if found {
+				e = now + strings.TrimPrefix(e, id)
+			}
+		}
+		out = append(out, e)
+	}
+	return out, nil
 }
 
 func (p *Project) taskItem(t NewTask) Item {
@@ -190,7 +241,7 @@ func (p *Project) taskItem(t NewTask) Item {
 	}
 	it := Item{
 		ID: t.ID, Type: TypeTask, Status: StatusTodo, Title: title,
-		Size: t.Size, Blocker: t.Blocker, Depends: t.Depends, Closes: t.Closes,
+		Size: t.Size, Blocker: t.Blocker, Depends: t.Depends, Closes: t.Closes, Component: t.Component,
 		Description: strings.TrimSpace(t.Description),
 	}
 	if t.Bug {
@@ -215,7 +266,7 @@ func (p *Project) taskItem(t NewTask) Item {
 
 // NewEpic is an epic to create with no tasks yet.
 type NewEpic struct {
-	Slug  string   // id part after the number, e.g. "auth-provisioning"
+	Slug  string   // id part after the number, e.g. "auth-provisioning"; format 1
 	Title string   // heading after "EPIC N: "
 	Intro []string // paragraphs under the legend, one line each
 }
@@ -240,7 +291,11 @@ func nextEpicNumber(files []*File) int {
 // Intro paragraphs are kept one per line: a hard-wrapped paragraph renders
 // as abrupt line breaks in a markdown preview.
 func (p *Project) CreateEpic(actor string, e NewEpic) (string, error) {
-	if !labelShape.MatchString(e.Slug) {
+	if p.keyed() {
+		if e.Slug != "" {
+			return "", fmt.Errorf("an epic here gets the next number of its project, %s-N; leave --slug out", p.Settings.Key)
+		}
+	} else if !labelShape.MatchString(e.Slug) {
 		return "", fmt.Errorf("slug %q is not lower-case words joined by hyphens, e.g. auth-provisioning", e.Slug)
 	}
 	if err := checkSlug(e.Slug); err != nil {
@@ -271,7 +326,18 @@ func (p *Project) CreateEpic(actor string, e NewEpic) (string, error) {
 		return "", ErrNotInitialised
 	}
 	var id string
-	err := p.Store(actor).Mutate(func(files []*File) ([]*File, error) {
+	err := p.Store(actor).mutate(func(w *Writing) ([]*File, error) {
+		files := w.Files
+		if p.keyed() {
+			var err error
+			if id, err = w.Next(); err != nil {
+				return nil, err
+			}
+			return []*File{{
+				Path: filepath.Join(DataDir(p.Dir), id+".jsonl"),
+				Epic: Item{ID: id, Type: TypeEpic, Schema: KeyedSchema, Title: title, Intro: b.String()},
+			}}, nil
+		}
 		for _, f := range files {
 			if f.IsEpic() && f.Epic.ID == fmt.Sprintf("epic-%d-%s", f.Number(), e.Slug) {
 				return nil, fmt.Errorf("an epic with slug %q already exists: %s", e.Slug, f.Epic.ID)

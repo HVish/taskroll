@@ -1,6 +1,9 @@
-import type { MouseEvent } from "react";
-import { Columns3, List, Zap } from "lucide-react";
-import { NO_FILTERS, hrefOf, type Go, type Route } from "@/lib/route";
+import { useState, type FormEvent, type MouseEvent } from "react";
+import { Columns3, Layers, List, Pencil, Zap } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import type { Project } from "@/lib/api";
+import { NO_FILTERS, hrefOf, isAll, type Go, type Route } from "@/lib/route";
 import { cn } from "@/lib/utils";
 
 const VIEWS = [
@@ -17,19 +20,85 @@ export function ProjectIcon({ name, className }: { name: string; className?: str
   );
 }
 
+export function AllIcon({ className }: { className?: string }) {
+  return (
+    <span aria-hidden className={cn("grid size-6 shrink-0 place-items-center rounded-lg bg-foreground/10 text-foreground", className)}>
+      <Layers className="size-3.5" />
+    </span>
+  );
+}
+
+// ProjectTag names an item's project where items of several are shown; brief
+// is its icon alone on a phone.
+export function ProjectTag({ projects, id, brief }: { projects: Project[]; id?: string; brief?: boolean }) {
+  const name = projects.find((p) => p.key === id)?.name ?? id;
+  if (!name) return null;
+  return (
+    <span title={`Project ${name}`} className={cn("inline-flex h-4.5 max-w-full min-w-0 items-center gap-1 rounded-lg bg-foreground/6 pr-1.5 pl-0.5 text-[0.6875rem] font-medium text-muted-foreground", brief && "max-sm:shrink-0 max-sm:pr-0.5")}>
+      <ProjectIcon name={name} className="size-3.5 rounded-md text-[0.5625rem]" />
+      <span className={cn("truncate", brief && "max-sm:sr-only")}>{name}</span>
+    </span>
+  );
+}
+
+// Name is the project's, and changes in place.
+function Name({ name, onRename }: { name: string; onRename: (name: string) => Promise<void> }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const end = () => (setDraft(null), setError(""));
+  if (draft === null) {
+    return (
+      <button type="button" onClick={() => setDraft(name)} title="Rename the project" className="group -mx-1.5 flex min-w-0 items-center gap-2 rounded-lg px-1.5 text-left hover:bg-muted">
+        <span className="truncate">{name}</span>
+        <Pencil aria-hidden className="size-3.5 shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100" />
+      </button>
+    );
+  }
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (draft.trim() === name) return end();
+    setBusy(true);
+    try {
+      await onRename(draft.trim());
+      end();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form onSubmit={(e) => void submit(e)} onKeyDown={(e) => e.key === "Escape" && end()} className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-sm font-normal tracking-normal">
+      <Input aria-label="Project name" autoFocus required className="h-8 max-w-72 min-w-0 flex-1" value={draft} onChange={(e) => setDraft(e.target.value)} />
+      <Button type="submit" size="sm" disabled={busy || !draft.trim()}>
+        Save
+      </Button>
+      <Button type="button" size="sm" variant="ghost" onClick={end}>
+        Cancel
+      </Button>
+      {error && (
+        <p role="alert" className="w-full text-sm text-destructive first-letter:uppercase">
+          {error}
+        </p>
+      )}
+    </form>
+  );
+}
+
 // ProjectHeader names the project and holds its views as tabs. The board and
 // the list are two looks at one selection, so the filters stay between them.
-export function ProjectHeader({ name, route, go }: { name: string; route: Route; go: Go }) {
+export function ProjectHeader({ name, route, go, onRename }: { name: string; route: Route; go: Go; onRename?: (name: string) => Promise<void> }) {
   return (
     <header className="border-b px-4 pt-4 sm:px-6">
-      <p className="text-xs text-muted-foreground">Projects</p>
+      <p className="text-xs text-muted-foreground">Projects{onRename && ` / ${route.project}`}</p>
       <h1 className="mt-1 flex items-center gap-2 text-xl font-semibold tracking-tight">
-        <ProjectIcon name={name} />
-        <span className="truncate">{name}</span>
+        {isAll(route.project) ? <AllIcon /> : <ProjectIcon name={name} />}
+        {onRename ? <Name key={route.project} name={name} onRename={onRename} /> : <span className="truncate">{name}</span>}
       </h1>
       <nav aria-label="Views" className="mt-2 -mb-px flex gap-1">
         {VIEWS.map(({ view, name, Icon }) => {
-          const next: Route = { view, item: null, filters: view === "epics" ? NO_FILTERS : route.filters };
+          const next: Route = { view, project: route.project, item: null, filters: view === "epics" ? NO_FILTERS : route.filters };
           const here = route.view === view;
           return (
             <a

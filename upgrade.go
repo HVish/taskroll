@@ -38,11 +38,18 @@ type SettingHelp struct {
 // settings that change no generated file. A step to a new major, which may
 // re-encode records and views, belongs here when there is one.
 func UpgradeFormat(trackerDir string, to Format, dryRun bool) (*UpgradeResult, error) {
+	have, err := LoadSettings(trackerDir)
+	if err != nil {
+		return nil, err
+	}
+	newest := newestOf(have.Version().Major)
 	switch {
-	case to.Major != FormatMajor:
-		return nil, fmt.Errorf("this build upgrades within format %d only, not to %s", FormatMajor, to)
-	case CurrentFormat.Less(to):
-		return nil, fmt.Errorf("this build writes up to format %s, not %s; upgrade taskroll first: %s", CurrentFormat, to, UpgradeCommand)
+	case to.Major > KeyedMajor:
+		return nil, fmt.Errorf("this build writes up to format %s, not %s; upgrade taskroll first: %s", KeyedFormat, to, UpgradeCommand)
+	case to.Major != have.Version().Major:
+		return nil, fmt.Errorf("a tracker does not change from format %s to %s: format %d numbers every item by its project's key. To renumber one, import it into a server and export it", have.Version(), to, KeyedMajor)
+	case newest.Less(to):
+		return nil, fmt.Errorf("this build writes up to format %s, not %s; upgrade taskroll first: %s", newest, to, UpgradeCommand)
 	}
 	if !dryRun {
 		unlock, err := Lock(trackerDir)
@@ -80,8 +87,8 @@ func UpgradeFormat(trackerDir string, to Format, dryRun bool) (*UpgradeResult, e
 	}
 	res.From = before.Version()
 	switch {
-	case CurrentFormat.Less(res.From):
-		return nil, fmt.Errorf("%s is format %s, newer than this build's %s; upgrade taskroll instead: %s", path, res.From, CurrentFormat, UpgradeCommand)
+	case newest.Less(res.From):
+		return nil, fmt.Errorf("%s is format %s, newer than this build's %s; upgrade taskroll instead: %s", path, res.From, newest, UpgradeCommand)
 	case to.Less(res.From):
 		return nil, fmt.Errorf("%s is already format %s; upgrade does not move a tracker back to %s", path, res.From, to)
 	case res.From == to:
@@ -107,8 +114,8 @@ func UpgradeFormat(trackerDir string, to Format, dryRun bool) (*UpgradeResult, e
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, err
 	}
-	for _, k := range minorSettings {
-		if k.Minor > res.From.Minor && k.Minor <= to.Minor && !hasPath(doc, strings.Split(k.Path, ".")) {
+	for _, k := range minorSettings { // which format 2 had from the start
+		if res.From.Major == FormatMajor && k.Minor > res.From.Minor && k.Minor <= to.Minor && !hasPath(doc, strings.Split(k.Path, ".")) {
 			res.New = append(res.New, SettingHelp{k.Path, k.Help})
 		}
 	}

@@ -77,7 +77,7 @@ taskroll upgrade --dry-run                   # move the tracker to the newest fo
 | `epics/`, `<collection>/` | Generated markdown. Never edit it; the gate fails if it differs from what the records produce. |
 | `archive/YYYY-QN.jsonl` | Closed entries and completed epics, swept at a release by `taskroll archive`. Append-only. |
 
-A record is one JSON object per line, keys in a fixed order, so a change to one item is a one-line diff. The schema is [`item.schema.json`](item.schema.json); `taskroll version` prints the schema version the binary reads, and a file written by a newer schema is refused rather than half-read.
+A record is one JSON object per line, keys in a fixed order, so a change to one item is a one-line diff. The schema is [`item.schema.json`](item.schema.json); `taskroll version` prints the schema versions the binary reads, and a file written by a newer schema is refused rather than half-read.
 
 ## Settings
 
@@ -116,7 +116,7 @@ taskroll show PAY-001
 # link:       https://github.com/acme/shop/blob/main/docs/tasks/epics/epic-0-payments.md#pay-001
 ```
 
-Entries in a collection link to their own file. `show --json` and `list --json` carry the link as `url`, and the web UI's copy-link button copies it. Ids are never reused, so an id means the same item for good. A link into the repository names the epic's file, so it changes when a task moves to another epic; the id, and a link to a [hosted tracker](#hosting-a-tracker), do not. The demo sets `browse_url`, so its links open the demo's files in this repository.
+Entries in a collection link to their own file. `show --json` and `list --json` carry the link as `url`, and the web UI's copy-link button copies it. Ids are never reused, so an id means the same item for good. A link into the repository names the epic's file, so it changes when a task moves to another epic; the id, and a link to a [hosted tracker](#hosting-trackers), do not. The demo sets `browse_url`, so its links open the demo's files in this repository.
 
 ## The web UI
 
@@ -124,7 +124,7 @@ Entries in a collection link to their own file. `show --json` and `list --json` 
 taskroll serve             # prints http://127.0.0.1:PORT/?token=...; open that URL
 ```
 
-- **Board, List and Epics**, as tabs. Drag a card to change its status; the Done column shows the last 14 days unless you ask for all. Epics shows how far each one is and opens to its tasks. The sidebar goes straight to one epic.
+- **Board, List and Epics**, as tabs. Drag a card to change its status; the Done column shows the last 14 days unless you ask for all. Epics shows how far each one is and opens to its tasks. The sidebar goes straight to one epic. On a server it also lists the [projects](#projects).
 - **An item** opens in a dialog, in a panel beside the view, or on a page of its own at `/items/PAY-002`; the button at its top right changes which, and `⌘` or `Ctrl` and a click opens a new tab. Drag the dividers to resize the sidebar, the panel and the details. Click its title, description, size, epic, labels or dependencies to change them. If somebody changed the same field while you were editing, nothing is overwritten: you see their version beside yours and choose.
 - **Finding things.** `⌘K` or `Ctrl-K` searches ids and titles. The filters are in the page's address, so a filtered view can be linked, and survives a reload and Back.
 - **Markdown** in descriptions, comments and epic intros is rendered, GitHub-flavoured, with a preview while you write. HTML in it is shown as text, links go only to the web, a mail address or the same page, and an image is a link rather than loaded, so a task cannot tell its author who reads it.
@@ -133,18 +133,19 @@ An item's copy-link button gives you the item's permanent link (see [Linking to 
 
 It is for one person on their own machine: it listens on 127.0.0.1 only, needs the per-session token in the printed URL, refuses other hosts and origins, and runs under a strict Content-Security-Policy with no inline script (the one inline style its components need is admitted by a per-page nonce).
 
-## Hosting a tracker
+## Hosting trackers
 
 A tracker lives in the repository by default, and that needs no server, account or network. When several people, machines or agents should share one list without merging it, put it on a server instead:
 
 | | In the repository | On a server |
 | --- | --- | --- |
-| `.taskroll.json` | `{"dir": "docs/tasks"}` | `{"server": "https://tasks.example.com"}` |
+| `.taskroll.json` | `{"dir": "docs/tasks"}` | `{"server": "https://tasks.example.com", "project": "SHOP"}` |
 | Signing in | none | OpenID Connect in the browser, an access token for the commands |
+| Holds | one tracker | many [projects](#projects) |
 | Works offline | yes | no |
 | History of changes | git | the server's log |
 
-A tracker has one home. Nothing syncs between the two, so there is never a second copy to reconcile. A server keeps its tasks in a SQLite database. `taskroll server import SHOP docs/tasks` copies a repository's tracker into it as the project `SHOP`, and `taskroll server export SHOP docs/tasks` writes it back as files, the same as they went in. Import does not copy the tracker's `README.md`.
+A tracker has one home. Nothing syncs between the two, so there is never a second copy to reconcile. A server keeps its tasks in a SQLite database. [Moving a tracker](#moving-a-tracker-in-or-out) in or out is a command.
 
 **Run the server.** It speaks plain HTTP and belongs behind a proxy that adds HTTPS and passes the `Host` header on. Register `https://tasks.example.com/login/callback` as the redirect address with your OpenID Connect provider (Forgejo, GitLab, Keycloak and the like), then:
 
@@ -153,7 +154,7 @@ taskroll server setup               # asks for the address, the provider and the
 taskroll server
 ```
 
-`setup` checks the provider, makes a database with one empty project if there is none, and writes `~/.taskroll/server.json`; run it again to change something. Nobody gets in until you list them: sign in once, the page shows your account's id, and `taskroll server setup --account ID` lets it in. The id is the provider's own (`sub`), because a name can be given to somebody else.
+`setup` checks the provider, makes an empty database if there is none, and writes `~/.taskroll/server.json`; run it again to change something. Nobody gets in until you list them: sign in once, the page shows your account's id, and `taskroll server setup --account ID` lets it in. The id is the provider's own (`sub`), because a name can be given to somebody else.
 
 ```json
 {
@@ -169,23 +170,58 @@ taskroll server
 }
 ```
 
-Every setting is also a flag of `taskroll server`, which is enough for a container; the `Dockerfile` builds an image of the same command. Changes are dated in the server's time zone, so set `TZ` if it is not yours. One server serves one project.
+Every setting is also a flag of `taskroll server`, which is enough for a container; the `Dockerfile` builds an image of the same command. Changes are dated in the server's time zone, so set `TZ` if it is not yours.
 
 **Use it.** In a repository, on any machine:
 
 ```sh
-taskroll init --server https://tasks.example.com
+taskroll init --server https://tasks.example.com --project SHOP
 taskroll login                      # opens the browser: sign in, approve this machine
 taskroll list --ready               # and every other command, as before
 ```
 
-A machine needs only the server's address, never the provider's details. `login` gives it a token of its own, whose name is recorded with every change it makes; revoking it on the board stops only that one. A token runs the tracker's commands and nothing else. For a machine without a browser, make a token on the board, under your name, and use `taskroll login --paste`. Where nothing can be stored, set `TASKROLL_TOKEN`, and `TASKROLL_SERVER` to the server it is for. `https://tasks.example.com/PAY-001` opens that item.
+The project has to exist; [create it](#projects) on the board or with a command.
+
+A machine needs only the server's address, never the provider's details. `login` gives it a token of its own, whose name is recorded with every change it makes; revoking it on the board stops only that one. A token runs the tracker's commands and nothing else. For a machine without a browser, make a token on the board, under your name, and use `taskroll login --paste`. Where nothing can be stored, set `TASKROLL_TOKEN`, and `TASKROLL_SERVER` to the server it is for. `https://tasks.example.com/SHOP-12` opens that item.
 
 What belongs to a machine rather than a repository is in `~/.taskroll`: `tokens.json` for the servers it signed in to, and the server's settings where one runs. Set `TASKROLL_HOME` to keep it elsewhere.
 
-`fmt`, `index`, `upgrade`, `serve` and the merge driver are about files in a repository, so they say so and stop. To change a server's settings, export the project, edit its `taskroll.json`, and import it into a new data directory; bring `server/` along to keep the access tokens and the log.
+`fmt`, `index`, `upgrade`, `serve` and the merge driver are about files in a repository, so they say so and stop. To change a project's settings (sizes, fields, collections), export the projects, edit that `taskroll.json`, and import them all into a new data directory; bring `server/` along to keep the access tokens and the log.
 
 **Back up the data directory as a whole.** It holds the tasks (`taskroll.db`), the tokens' hashes (`server/tokens.json`) and the log of every change (`server/audit.jsonl`). A plain copy of a database can catch it in the middle of a write, so copy that file with `sqlite3 taskroll.db ".backup copy.db"`, which is safe while the server runs. Run it where the server runs: a container and its host may not see each other's locks.
+
+### Projects
+
+One server holds many projects. Each has a key, such as `SHOP`, that never changes, and a name that can.
+
+```sh
+taskroll project new SHOP --name 'Web shop'      # or the + beside Projects on the board
+taskroll project list
+taskroll project rename SHOP --name 'Shop'
+taskroll epic new --title 'Payments'             # SHOP-1
+taskroll add --epic SHOP-1 --title 'Refunds'     # SHOP-2
+taskroll list --project API                      # another project, for one command; or all
+taskroll edit SHOP-2 --project API --epic API-1  # move it
+```
+
+- **Ids are `KEY-N`**, epics included, from one counter per project. A number is never given out twice, and there is nothing to choose, so `--id`, `--series` and `--slug` are refused.
+- **A task can move to another project.** It gets a new id there. The old one leads to it for good: in commands, in links and in what other tasks depend on. An epic stays where it is.
+- **A task can wait for one in any project**: `--depends API-7`. A condition in words must not begin with an id.
+- **A component** says which part of a project a task is about, for a project of several repositories. `"component": "api"` in a repository's `.taskroll.json` (`init --component api`) is given to what is added there; `--component` on `add`, `edit` and `list` sets or picks another. There is no list to keep: the ones in use are offered.
+- **Every account that may sign in sees and changes every project**, and may create one.
+
+The board of one project is at `/projects/SHOP`, and that of all together at `/projects/all`.
+
+### Moving a tracker in or out
+
+```sh
+taskroll server import SHOP docs/tasks --name 'Web shop' --map ids.tsv
+taskroll server export SHOP out/tasks
+```
+
+Run both where the server's data is. Import gives every record of a repository's tracker an id of the project: each epic followed by its tasks in order, then the entries, then what is archived, so `epic-0-payments` becomes `SHOP-1` and its first task `SHOP-2`. Every mention of an old id in the records and the archive follows, and `--map` writes the pairs for what is outside them. It refuses a tracker whose text already holds one of the new ids for something else; choose another key. Before anything is kept, the new ids are mapped back and compared with the files. The tracker's `README.md` is not copied.
+
+An export is a tracker of [format 2](#compatibility), with the same ids. Put it in a repository, point `.taskroll.json` at it, and it goes on from there with every command; or import it into a server under the same key.
 
 ## Working in parallel
 
@@ -193,6 +229,8 @@ What belongs to a machine rather than a repository is in `~/.taskroll`: `tokens.
 - **Writes never lose each other.** Every write holds an exclusive lock on the tracker for the few milliseconds it takes, so two agents cannot overwrite each other's change. Every worktree of a clone shares the lock, because allocation reads the other worktrees' uncommitted records.
 - **Merges are by record.** Two branches appending to one epic merge cleanly; a record changed on both sides merges field by field. A conflict keeps our side, stops the merge for a person, and leaves the other side's record as a comment on the item, so nothing is lost if the file is added without reading. After a merge that touched `data/`, run `taskroll index`.
 - **A task can move to another epic on one branch.** Git merges each epic's file on its own, so a move leaves a note on the epic it left, and the merge reads it. If the other branch left the task alone, the merge is clean. If it changed the task, the merge stops: the task is in its new epic, and the other branch's version stays in the old one as `PAY-003.1` or the like, for you to copy from and drop. If both branches moved it, to different epics, the merge stops and every command refuses until you delete its line from one of the two files. Releases before this one do not know moves, so upgrade every machine before you move a task.
+
+- **In a tracker of format 2 all ids share one series**, so two clones that have not fetched each other give out the same number more often. In one epic the merge stops and renumbers the other branch's task, with what depends on it there. In different epics git sees no conflict: every command then refuses, names both places and the next free number, and you change one line by hand. If both made a new epic, the two become one, for you to take apart. Fetch before you add, or keep such a tracker on a server.
 
 ## Embedding
 
@@ -219,11 +257,12 @@ Tags are `vX.Y.Z`; pushing one builds the binaries with `.github/scripts/build-r
 
 Install taskroll once per machine and upgrade it whenever you like: a newer release never rewrites a tracker it did not change.
 
-- **The tracker names its format, `MAJOR.MINOR`.** `taskroll.json` carries `"format"`: absent or `1` means 1.0, and a minor is written as a string, `"1.2"`. Each epic record carries the record schema it was written in. `taskroll version` prints the newest of each that the binary supports.
+- **The tracker names its format, `MAJOR.MINOR`.** `taskroll.json` carries `"format"`: absent or `1` means 1.0, and a minor is written as a string, `"1.2"`. Each epic record carries the record schema it was written in. `taskroll version` prints the newest of each major that the binary supports.
 - **A major is anything an older binary could get wrong**: how the views render, what an existing setting means, a new record schema. A new record schema always comes with a new major, so the format alone tells an older binary to stop.
 - **A minor only adds optional settings** that change no generated file and whose absence keeps the old behaviour. A file that uses one declares that minor, and taskroll refuses the setting under an older one.
 - **Newer releases keep older output.** A release renders every major it supports exactly as that major always rendered, so after an upgrade `taskroll index --check` still passes and the next write changes only what it was asked to. A frozen fixture per major (`testdata/format-N/`) holds every release to this.
 - **Moving to a newer format is a deliberate step**: `taskroll upgrade` changes the format in `taskroll.json` and nothing else, lists the settings the new format adds instead of writing them, and says which releases can read the result. Commit that one line on its own once everyone runs such a release. Upgrading taskroll never moves a tracker by itself, and `upgrade` is the only command that writes `taskroll.json`; a test runs every writing command against a newer-minor file to hold them to it.
+- **Format 2 is for ids of the form `KEY-N`**, with record schema 2: the ids a server gives, epics included, the project's `key` in `taskroll.json`, and `component` on tasks. An export writes it. `init` still starts format 1, which is not being retired, and `upgrade` does not lead from 1 to 2, because every id would change: import the tracker into a server and export it.
 - **Older releases degrade or stop cleanly.** A binary that meets a newer minor of its major reads the tracker, ignores the settings it does not know and warns once a run, so a teammate who has not upgraded loses only the new feature. One that meets a newer major or record schema stops before touching anything. Both print the command that upgrades it. Releases before minors existed (v0.1.0 and v0.1.1) read only a whole-number format, so upgrade every machine before a tracker declares a minor.
 
 ## License

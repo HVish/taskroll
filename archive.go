@@ -66,7 +66,8 @@ func (p *Project) Archive(version string, at time.Time) (ArchiveResult, error) {
 	archivePath := filepath.Join(p.Dir, "archive", fmt.Sprintf("%d-Q%d.jsonl", at.Year(), quarter))
 
 	if p.Records != nil {
-		err := p.Records.Write(func(files []*File) (Change, error) {
+		err := p.Records.Write(func(w *Writing) (Change, error) {
+			files := w.Files
 			pending, epics := p.closedEntries(files), completedEpics(files)
 			if len(pending) == 0 && len(epics) == 0 {
 				return Change{}, nil
@@ -233,10 +234,20 @@ func (p *Project) archiveLines(pending []closedEntry, epics []*File, version str
 	plain := p.Markdown()
 	plain.Banner = ""
 	for _, f := range epics {
+		title, meta := fmt.Sprintf("EPIC %d: %s", f.Number(), f.Epic.Title), map[string]string{}
+		if p.keyed() {
+			title = f.Epic.Title
+			// The body leaves dropped tasks out, and their ids stay spent.
+			for _, it := range f.Items {
+				if it.Status == StatusDropped {
+					meta[it.ID] = StatusDropped
+				}
+			}
+		}
 		if err := add(ArchiveRecord{
-			ID: f.Epic.ID, Kind: TypeEpic, Title: fmt.Sprintf("EPIC %d: %s", f.Number(), f.Epic.Title),
+			ID: f.Epic.ID, Kind: TypeEpic, Title: title,
 			ArchivedAt: version, ArchivedOn: day, Source: "epics/" + EpicFileName(f),
-			Meta: map[string]string{}, Body: plain.RenderEpic(f),
+			Meta: meta, Body: plain.RenderEpic(f),
 		}); err != nil {
 			return nil, err
 		}

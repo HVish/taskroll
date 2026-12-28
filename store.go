@@ -39,7 +39,7 @@ func (f *File) Records() []Item {
 }
 
 // epicFile names an epic's record file; any other name is a collection.
-var epicFile = regexp.MustCompile(`^epic-.*\.jsonl$`)
+var epicFile = regexp.MustCompile(`^(?:epic-.*|` + keyedPattern + `)\.jsonl$`)
 
 // DataDir is where the JSONL files live under a tracker directory.
 func DataDir(trackerDir string) string { return filepath.Join(trackerDir, "data") }
@@ -52,6 +52,9 @@ func (f *File) Number() int {
 		n, _ := strconv.Atoi(m[1])
 		return n
 	}
+	if _, n, ok := Keyed(f.Epic.ID); ok {
+		return n
+	}
 	return -1
 }
 
@@ -60,15 +63,30 @@ func (f *File) Number() int {
 // validate is reported with its file and line, since the fix is always an
 // edit at that line.
 func Load(trackerDir string) ([]*File, error) {
+	s, err := LoadSettings(trackerDir)
+	if err != nil {
+		return nil, err
+	}
+	return load(trackerDir, s)
+}
+
+// load reads the record files of a tracker with settings s, whose format
+// says what its ids look like.
+func load(trackerDir string, s Settings) ([]*File, error) {
 	paths, err := filepath.Glob(filepath.Join(DataDir(trackerDir), "*.jsonl"))
 	if err != nil {
 		return nil, err
 	}
 	var files []*File
 	for _, p := range paths {
-		f, err := LoadFile(p)
+		f, err := loadFile(p, s.schema())
 		if err != nil {
 			return nil, err
+		}
+		for _, it := range f.Records() {
+			if s.Key != "" && Prefix(it.ID) != s.Key {
+				return nil, fmt.Errorf("%s: %s is not numbered by this tracker's key, %s", p, it.ID, s.Key)
+			}
 		}
 		files = append(files, f)
 	}
@@ -90,12 +108,14 @@ func compareFiles(a, b *File) int {
 
 // LoadFile reads one record file. A file named epic-* holds an epic; any
 // other name holds a collection.
-func LoadFile(path string) (*File, error) {
+func LoadFile(path string) (*File, error) { return loadFile(path, 0) }
+
+func loadFile(path string, schema int) (*File, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	f, err := Decode(path, raw)
+	f, err := decode(path, raw, schema)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +155,11 @@ func (e *RecordError) Unwrap() error { return e.Err }
 // first record of type epic makes an epic file; otherwise it is a collection.
 // Empty input decodes to an empty collection, which is what git hands a merge
 // driver for a file one side added.
-func Decode(name string, raw []byte) (*File, error) {
+func Decode(name string, raw []byte) (*File, error) { return decode(name, raw, 0) }
+
+// decode is Decode for records of the given schema; 0 takes it from the
+// epic's record, and in a collection takes either.
+func decode(name string, raw []byte, schema int) (*File, error) {
 	f := &File{Path: name}
 	sc := bufio.NewScanner(bytes.NewReader(raw))
 	sc.Buffer(make([]byte, 0, 64*1024), maxRecord)
@@ -155,21 +179,21 @@ func Decode(name string, raw []byte) (*File, error) {
 			Type   string `json:"type"`
 			Schema int    `json:"schema"`
 		}
-		if json.Unmarshal(text, &peek) == nil && peek.Type == TypeEpic && peek.Schema > SchemaVersion {
-			return nil, &NewerError{Path: fmt.Sprintf("%s:%d", name, line), What: "record schema", Have: peek.Schema, Supported: SchemaVersion}
+		if json.Unmarshal(text, &peek) == nil && peek.Type == TypeEpic && peek.Schema > KeyedSchema {
+			return nil, &NewerError{Path: fmt.Sprintf("%s:%d", name, line), What: "record schema", Have: peek.Schema, Supported: KeyedSchema}
 		}
 		var it Item
 		if err := decodeStrict(text, &it); err != nil {
 			return nil, &RecordError{Path: name, Line: line, Err: err}
 		}
-		if err := it.Validate(); err != nil {
+		if err := it.validate(schema); err != nil {
 			return nil, &RecordError{Path: name, Line: line, Err: err}
 		}
 		if it.Type == TypeEpic {
 			if f.IsEpic() || len(f.Items) > 0 {
 				return nil, fmt.Errorf("%s:%d: an epic record that is not the first line; one epic per file, first", name, line)
 			}
-			f.Epic = it
+			f.Epic, schema = it, it.Schema
 			continue
 		}
 		f.Items = append(f.Items, it)
@@ -229,7 +253,7 @@ func canonical(it Item) Item {
 // Save validates and writes the file atomically.
 func (f *File) Save() error {
 	for _, it := range f.Records() {
-		if err := it.Validate(); err != nil {
+		if err := it.validate(f.Epic.Schema); err != nil {
 			return err
 		}
 	}
@@ -275,7 +299,10 @@ func Check(files []*File) error {
 			errs = append(errs, fmt.Errorf("%s: archived at %s but still holds %d item(s), starting with %s; move them to an open epic", filepath.Base(f.Path), f.Epic.Archived, len(f.Items), f.Items[0].ID))
 		}
 		for _, it := range f.Records() {
-			if prev, dup := seen[it.ID]; dup {
+			if prev, dup := seen[it.ID]; dup && f.Epic.Schema == KeyedSchema {
+				errs = append(errs, fmt.Errorf("%s: %s is also in %s: if two branches gave the number out, give the newer item the next free one by hand; if they moved one task to two epics, delete its line from one", filepath.Base(f.Path), it.ID, prev))
+				continue
+			} else if dup {
 				errs = append(errs, fmt.Errorf("%s: %s is also in %s", filepath.Base(f.Path), it.ID, prev))
 				continue
 			}

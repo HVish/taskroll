@@ -30,7 +30,9 @@ import (
 const testToken = "taskroll_test-token"
 
 // servedDemo is a server holding the demo, and a repository that names it.
-func servedDemo(t *testing.T) (server *repo, client *repo, url string) {
+//
+// id says what an item of the demo is called there.
+func servedDemo(t *testing.T) (server *repo, client *repo, url string, id func(string) string) {
 	t.Helper()
 	server = demoRepo(t)
 	state := filepath.Join(server.dir, "server")
@@ -44,7 +46,24 @@ func servedDemo(t *testing.T) (server *repo, client *repo, url string) {
 			t.Fatal(err)
 		}
 	}
-	want(t, server.tr("server", "import", "SHOP", "docs/tasks", "--data", server.dir), "imported ", " as SHOP")
+	ids := filepath.Join(server.dir, "ids.tsv")
+	want(t, server.tr("server", "import", "SHOP", "docs/tasks", "--data", server.dir, "--map", ids), "imported ", " as SHOP", "id(s) changed")
+	raw, err := os.ReadFile(ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	became := map[string]string{}
+	for line := range strings.Lines(string(raw)) {
+		old, now, _ := strings.Cut(strings.TrimSpace(line), "\t")
+		became[old] = now
+	}
+	id = func(old string) string {
+		t.Helper()
+		if became[old] == "" {
+			t.Fatalf("no new id for %s", old)
+		}
+		return became[old]
+	}
 	addr := freeAddr(t)
 	url = "http://" + addr
 	c := exec.Command(bin, "server", "--url", url, "--listen", addr, "--data", server.dir, "--issuer", "http://127.0.0.1:1",
@@ -72,8 +91,8 @@ func servedDemo(t *testing.T) (server *repo, client *repo, url string) {
 	client = newRepo(t)
 	home := t.TempDir()
 	client.env = append(client.env, "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "TASKROLL_TOKEN=", "TASKROLL_SERVER=", "TASKROLL_HOME=")
-	client.tr("init", "--server", url)
-	return server, client, url
+	client.tr("init", "--server", url, "--project", "SHOP")
+	return server, client, url, id
 }
 
 func (r *repo) login(url, token string) (string, error) {
@@ -86,7 +105,7 @@ func (r *repo) login(url, token string) (string, error) {
 // Every command reads the same and changes the same, whether the tracker is
 // in the repository or on a server.
 func TestServerRunsTheSameCommands(t *testing.T) {
-	server, client, url := servedDemo(t)
+	server, client, url, id := servedDemo(t)
 	want(t, client.fails("list"), "not signed in", "taskroll login")
 	if out, err := client.login(url, "wrong"); err == nil {
 		t.Fatalf("a wrong token signed in: %s", out)
@@ -97,7 +116,17 @@ func TestServerRunsTheSameCommands(t *testing.T) {
 	}
 	want(t, out, "as robin (laptop)")
 
+	// A repository that goes on with an export has the same ids.
+	exported := func(at string) {
+		server.tr("server", "export", "SHOP", at, "--data", server.dir)
+	}
 	local := demoRepo(t)
+	mine := filepath.Join(local.dir, "docs", "tasks")
+	if err := os.RemoveAll(mine); err != nil {
+		t.Fatal(err)
+	}
+	exported(mine)
+	want(t, local.tr("index", "--check"), "up to date")
 	body := filepath.Join(t.TempDir(), "why.md")
 	if err := os.WriteFile(body, []byte("Because.\n\n--not-a-flag\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -105,15 +134,16 @@ func TestServerRunsTheSameCommands(t *testing.T) {
 	for _, args := range [][]string{
 		{"list", "--ready"}, {"list", "--all", "--type", "task,bug"}, {"list", "--status", "nonsense"},
 		{"epic", "list", "--all"}, {"velocity", "--weeks", "3"}, {"burndown", "--group-by", "month"},
-		{"config", "show", "--json"}, {"add", "--help"}, {"edit", "--help"}, {"epic", "new", "--help"},
-		{"add", "--epic", "epic-1-catalog", "--series", "CAT", "--title", "Search by colour", "--size", "S"},
-		{"add", "--epic", "epic-1-catalog"},
-		{"status", "CO-005", "in_progress"}, {"done", "CO-005", "--on", "2026-10-02"}, {"done", "NO-999"},
-		{"edit", "CAT-004", "--title", "-- a title; $(with) 'quotes' ✓", "--add-label", "x,y"},
-		{"edit", "CAT-003", "--epic", "epic-2-platform", "--size", "S"}, {"edit", "CAT-003", "--epic", "epic-9-none"}, {"edit", "TD-001", "--epic", "epic-0-checkout"},
-		{"add", "--epic", "epic-1-catalog", "--series", "CAT", "--title", "After a move"}, {"list", "--epic", "epic-2-platform"},
-		{"comment", "CAT-004", "--body", "Two\nlines."},
-		{"epic", "new", "--slug", "more", "--title", "More"},
+		{"config", "show", "--json"},
+		{"add", "--epic", id("epic-1-catalog"), "--title", "Search by colour", "--size", "S", "--component", "web", "--depends", id("CAT-004") + ",a decision"},
+		{"add", "--epic", id("epic-1-catalog"), "--series", "CAT", "--title", "x"}, {"add", "--epic", id("epic-1-catalog"), "--id", "SHOP-99", "--title", "x"},
+		{"add", "--epic", id("epic-1-catalog")}, {"list", "--component", "web"},
+		{"status", id("CO-005"), "in_progress"}, {"done", id("CO-005"), "--on", "2026-10-02"}, {"done", "NO-999"},
+		{"edit", id("CAT-004"), "--title", "-- a title; $(with) 'quotes' ✓", "--add-label", "x,y"},
+		{"edit", id("CAT-003"), "--epic", id("epic-2-platform"), "--size", "S"}, {"edit", id("CAT-003"), "--epic", "SHOP-999"}, {"edit", id("TD-001"), "--epic", id("epic-0-checkout")},
+		{"add", "--epic", id("epic-1-catalog"), "--title", "After a move"}, {"list", "--epic", id("epic-2-platform")},
+		{"comment", strings.ToLower(id("CAT-004")), "--body", "Two\nlines."},
+		{"epic", "new", "--title", "More"}, {"epic", "new", "--slug", "more", "--title", "More"},
 		{"new", "opportunity", "--title", "Gift cards", "--source", "customer", "--body-file", body},
 		{"list", "--unknown-flag"}, {"list", "--all", "--label", "x"},
 		{"archive", "v9"}, {"archive", "v9"}, {"list", "--all"}, {"epic", "list", "--all"}, {"burndown", "--group-by", "month"},
@@ -126,21 +156,20 @@ func TestServerRunsTheSameCommands(t *testing.T) {
 		}
 	}
 	// Links are the server's own, and the records name the token.
-	want(t, client.tr("show", "CAT-004"), "link:       "+url+"/CAT-004", "robin (laptop)]", "Two\nlines.")
-	want(t, client.fails("comment", "CAT-004", "--body", "x", "--author", "Somebody"), "unknown flag: --author")
+	want(t, client.tr("show", id("CAT-004")), "link:       "+url+"/"+id("CAT-004"), "robin (laptop)]", "Two\nlines.")
+	want(t, client.fails("comment", id("CAT-004"), "--body", "x", "--author", "Somebody"), "unknown flag: --author")
 	log, err := os.ReadFile(filepath.Join(server.dir, "server", "audit.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want(t, string(log), `"account":"7","token":"a","actor":"robin (laptop)","via":"command","args":["done","CO-005"`)
+	want(t, string(log), `"account":"7","token":"a","actor":"robin (laptop)","via":"command","project":"SHOP","args":["done","`+id("CO-005")+`"`)
 	if strings.Contains(string(log), `"args":["list"`) {
 		t.Error("the log of changes holds reads")
 	}
 	// What the server holds can go back into a repository, where it is what
 	// the same commands made there, but for who made it and when.
 	at := filepath.Join(t.TempDir(), "tasks")
-	server.tr("server", "export", "SHOP", at, "--data", server.dir)
-	mine := filepath.Join(local.dir, "docs", "tasks")
+	exported(at)
 	if a, b := readTree(t, mine), readTree(t, at); len(a) != len(b) {
 		t.Errorf("exported %d files, not %d", len(b), len(a))
 	} else {
@@ -181,7 +210,7 @@ func readTree(t *testing.T, dir string) map[string]string {
 }
 
 func TestServerKeepsRepositoryCommandsOut(t *testing.T) {
-	_, client, url := servedDemo(t)
+	_, client, url, _ := servedDemo(t)
 	if out, err := client.login(url, testToken); err != nil {
 		t.Fatalf("login: %v\n%s", err, out)
 	}
@@ -214,7 +243,7 @@ func TestServerKeepsRepositoryCommandsOut(t *testing.T) {
 
 // Clients at once get an id each and lose nothing.
 func TestServerWritesAtOnce(t *testing.T) {
-	_, client, url := servedDemo(t)
+	_, client, url, id := servedDemo(t)
 	if out, err := client.login(url, testToken); err != nil {
 		t.Fatalf("login: %v\n%s", err, out)
 	}
@@ -223,7 +252,7 @@ func TestServerWritesAtOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range n {
 		wg.Go(func() {
-			if out, err := client.cmd(bin, "add", "--epic", "epic-1-catalog", "--series", "CAT", "--title", fmt.Sprintf("Parallel %d", i)); err != nil {
+			if out, err := client.cmd(bin, "add", "--epic", id("epic-1-catalog"), "--title", fmt.Sprintf("Parallel %d", i)); err != nil {
 				t.Errorf("add: %v\n%s", err, out)
 			}
 		})
@@ -272,12 +301,10 @@ func TestSetupAndBrowserLogin(t *testing.T) {
 	}
 	want(t, r.fails("server"), "server setup")
 	want(t, r.fails("server", "setup", "--url", server), "give --issuer")
-	want(t, r.fails("server", "setup", "--url", server, "--issuer", "http://127.0.0.1:1", "--client-id", "x", "--project", "SHOP"), "does not answer as an OpenID Connect provider")
+	want(t, r.fails("server", "setup", "--url", server, "--issuer", "http://127.0.0.1:1", "--client-id", "x"), "does not answer as an OpenID Connect provider")
 	full := []string{"server", "setup", "--url", server, "--listen", addr, "--issuer", idp.URL, "--client-id", "taskroll-client", "--client-secret-file", secret}
-	want(t, r.fails(full...), "give --project")
-	want(t, r.fails(append(full, "--project", "shop")...), "capital letters")
-	want(t, r.tr(append(full, "--project", "SHOP")...),
-		"with the empty project SHOP", server+"/login/callback", "nobody may sign in yet")
+	want(t, r.tr(full...),
+		"made a database", server+"/login/callback", "nobody may sign in yet")
 	want(t, r.tr("server", "setup", "--account", "7"), "wrote "+filepath.Join(home, "server.json"))
 	settings, err := os.ReadFile(filepath.Join(home, "server.json"))
 	if err != nil {
@@ -313,16 +340,24 @@ func TestSetupAndBrowserLogin(t *testing.T) {
 	if fi, err := os.Stat(filepath.Join(home, "tokens.json")); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Errorf("tokens.json: %v", err)
 	}
-	r.tr("epic", "new", "--slug", "first", "--title", "First")
-	r.tr("add", "--epic", "epic-0-first", "--id", "FST-001", "--title", "It works")
-	want(t, r.tr("show", "FST-001"), "It works", server+"/FST-001")
+	// A server starts with no projects, and the repository names none yet.
+	want(t, r.tr("project", "list"), "0 project(s)")
+	want(t, r.fails("list"), ".taskroll.json", "--project KEY", "project list")
+	want(t, r.fails("project", "new", "fst", "--name", "First"), "capital letters")
+	want(t, r.tr("project", "new", "FST", "--name", "First"), "created FST")
+	if err := os.WriteFile(filepath.Join(r.dir, ".taskroll.json"), []byte(`{"server":"`+server+`","project":"FST","component":"api"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.tr("epic", "new", "--title", "First")
+	r.tr("add", "--epic", "FST-1", "--title", "It works")
+	want(t, r.tr("show", "FST-2"), "It works", server+"/FST-2", "component:  api")
 
 	// The board edits the same task, and says so when the command changed it
 	// first.
 	_, rest, _ := strings.Cut(fetch(t, browser, server+"/list?text=works"), `name="taskroll-token" content="`)
 	csrf, _, _ := strings.Cut(rest, `"`)
 	edit := func(body string) int {
-		req, _ := http.NewRequest(http.MethodPost, server+"/api/items/FST-001/edit", strings.NewReader(body))
+		req, _ := http.NewRequest(http.MethodPost, server+"/api/items/FST-2/edit", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Origin", server)
 		req.Header.Set("X-Taskroll-Token", csrf)
@@ -336,11 +371,11 @@ func TestSetupAndBrowserLogin(t *testing.T) {
 	if code := edit(`{"title":{"from":"It works","to":"It works on the board"}}`); code != http.StatusOK {
 		t.Errorf("an edit on the board: %d", code)
 	}
-	r.tr("edit", "FST-001", "--title", "Renamed by the command")
+	r.tr("edit", "FST-2", "--title", "Renamed by the command")
 	if code := edit(`{"title":{"from":"It works on the board","to":"Mine"}}`); code != http.StatusConflict {
 		t.Errorf("an edit over a newer title: %d", code)
 	}
-	want(t, r.tr("show", "FST-001"), "Renamed by the command")
+	want(t, r.tr("show", "FST-2"), "Renamed by the command")
 }
 
 // startServer runs `server` on the settings in the repository's home.
@@ -451,7 +486,7 @@ func TestLoginIsNotPassedOn(t *testing.T) {
 	if err := os.WriteFile(secret, []byte("s3cret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	genuine.tr("server", "setup", "--url", server, "--listen", addr, "--issuer", idp.URL, "--client-id", "taskroll-client", "--client-secret-file", secret, "--account", "7", "--project", "SHOP")
+	genuine.tr("server", "setup", "--url", server, "--listen", addr, "--issuer", idp.URL, "--client-id", "taskroll-client", "--client-secret-file", secret, "--account", "7")
 	genuine.startServer(server)
 
 	var traded atomic.Bool
@@ -481,10 +516,10 @@ func TestLoginIsNotPassedOn(t *testing.T) {
 
 // Nothing one token holder sends may stop the tracker for everyone.
 func TestServerRefusesWhatWouldBreakIt(t *testing.T) {
-	_, client, url := servedDemo(t)
+	_, client, url, id := servedDemo(t)
 	run := func(args ...string) (int, string) {
 		t.Helper()
-		body, err := json.Marshal(map[string][]string{"args": args})
+		body, err := json.Marshal(map[string]any{"args": args, "project": "SHOP"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -500,25 +535,24 @@ func TestServerRefusesWhatWouldBreakIt(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"velocity", "--weeks", "3000000"},
-		{"new", "opportunity", "--title", strings.Repeat("long title ", 30), "--body", "b", "--source", "customer"},
-		{"epic", "new", "--slug", strings.Repeat("a", 300), "--title", "x"},
-		{"comment", "CAT-004", "--body", strings.Repeat("x", 1<<20)},
+		{"add", "--epic", id("epic-1-catalog"), "--title", "x", "--component", "Not A Name"},
+		{"comment", id("CAT-004"), "--body", strings.Repeat("x", 1<<20)},
 	} {
 		if status, body := run(args...); status == http.StatusOK {
 			t.Errorf("%.60v was accepted: %.200s", args, body)
 		}
 	}
-	if status, body := run("done", "CO-005"); status != http.StatusOK {
+	if status, body := run("done", id("CO-005")); status != http.StatusOK {
 		t.Errorf("a write afterwards: %d %s", status, body)
 	}
 	// What somebody writes into a task cannot drive a reader's terminal.
-	if status, body := run("edit", "CAT-004", "--title", "a \x1b]52;c;eA==\x07 title"); status != http.StatusOK {
+	if status, body := run("edit", id("CAT-004"), "--title", "a \x1b]52;c;eA==\x07 title"); status != http.StatusOK {
 		t.Fatalf("%d %s", status, body)
 	}
 	if out, err := client.login(url, testToken); err != nil {
 		t.Fatalf("login: %v\n%s", err, out)
 	}
-	if out := client.tr("show", "CAT-004"); strings.ContainsAny(out, "\x1b\x07") {
+	if out := client.tr("show", id("CAT-004")); strings.ContainsAny(out, "\x1b\x07") {
 		t.Errorf("control characters reach the terminal: %q", out)
 	}
 }

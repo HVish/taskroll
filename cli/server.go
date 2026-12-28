@@ -94,8 +94,8 @@ func serverCmd() *cobra.Command {
 	var flags serverSettings
 	cmd := &cobra.Command{
 		Use:   "server",
-		Short: "Host a tracker for several people and machines",
-		Long: "Serves a tracker to browsers, which sign in with an OpenID Connect provider, and to\n" +
+		Short: "Host projects for several people and machines",
+		Long: "Serves projects to browsers, which sign in with an OpenID Connect provider, and to\n" +
 			"the commands, which bring an access token. It speaks plain HTTP and belongs behind a\n" +
 			"proxy that adds HTTPS and passes the Host header on. For one person's own machine,\n" +
 			"use serve instead.\n\n" +
@@ -140,36 +140,18 @@ func runServer(cmd *cobra.Command, s serverSettings) error {
 		return err
 	}
 	defer func() { _ = store.Close() }()
-	keys, err := store.Keys()
-	if err != nil {
-		return err
-	}
-	if len(keys) != 1 {
-		return fmt.Errorf("%s holds %d projects; this release serves one", filepath.Join(root, db.FileName), len(keys))
-	}
-	open := func() (*taskroll.Project, error) {
-		p, err := store.Project(keys[0])
-		if err == nil {
-			p.Link = func(it taskroll.Item) string { return web.ItemURL(origin, it.ID) }
-		}
-		return p, err
-	}
-	p, err := open()
-	if err != nil {
-		return err
-	}
-	if _, err := p.Load(); err != nil {
+	// Every project has to read, so that a damaged one is found now.
+	if _, _, err := store.For("", everything).Index(""); err != nil {
 		return err
 	}
 	secret, err := os.ReadFile(s.Login.ClientSecretFile)
 	if err != nil {
 		return err
 	}
-	srv, err := web.NewHosted(web.HostedConfig{
-		URL: origin, Issuer: s.Login.Issuer, ClientID: s.Login.ClientID, ClientSecret: strings.TrimSpace(string(secret)),
-		Accounts: s.Login.Accounts, State: filepath.Join(root, "server"), Open: open,
-		Run: func(actor string, args []string) (string, bool, error) { return runServed(open, actor, args) },
-	})
+	cfg := hostedConfig(store, origin, mayUse)
+	cfg.Issuer, cfg.ClientID, cfg.ClientSecret = s.Login.Issuer, s.Login.ClientID, strings.TrimSpace(string(secret))
+	cfg.Accounts, cfg.State = s.Login.Accounts, filepath.Join(root, "server")
+	srv, err := web.NewHosted(cfg)
 	if err != nil {
 		return err
 	}
@@ -188,6 +170,31 @@ func runServer(cmd *cobra.Command, s serverSettings) error {
 		return err
 	}
 	return nil
+}
+
+// mayUse is the one rule for who may see and change a project. Every account
+// that gets in may use every project, for now.
+func mayUse(_, _ string) bool { return true }
+
+// everything is the rule for the server itself, which is nobody's account.
+func everything(_, _ string) bool { return true }
+
+// hostedConfig ties the board and the commands to the projects in store that
+// the rule may gives each account.
+func hostedConfig(store *db.DB, origin string, may db.Access) web.HostedConfig {
+	view := func(account string) *db.View {
+		v := store.For(account, may)
+		v.Link = func(id string) string { return web.ItemURL(origin, id) }
+		return v
+	}
+	return web.HostedConfig{
+		URL:      origin,
+		Projects: func(account string) web.Projects { return view(account) },
+		Run: func(account, actor string, req web.CommandRequest) (web.Ran, error) {
+			return runServed(view(account), actor, req)
+		},
+		Check: store.Check,
+	}
 }
 
 // openDB opens the database in a data directory, and says how to get one.
@@ -216,14 +223,20 @@ func dataDir(flag string) (string, error) {
 }
 
 func serverImportCmd() *cobra.Command {
-	var data string
+	var data, name, mapFile string
 	cmd := &cobra.Command{
 		Use:   "import KEY DIR",
 		Short: "Copy a tracker's files into the server's database as a project",
-		Long: "Copies the tracker directory DIR (the one with taskroll.json) into a new project named\n" +
-			"KEY, and makes the database if there is none. Every item keeps its id. The copy is read\n" +
-			"back and compared before it is kept; DIR is not changed. Its README.md is not copied.",
-		Example: "  TRACKER server import SHOP docs/tasks",
+		Long: "Copies the tracker directory DIR (the one with taskroll.json) into a new project with\n" +
+			"the key KEY, and makes the database if there is none.\n\n" +
+			"On a server every id is KEY-N. A tracker that a server exported has such ids and keeps\n" +
+			"them. Any other is numbered from 1: each epic followed by its tasks, then the entries,\n" +
+			"then what is archived. Every mention of an old id in the records and the archive\n" +
+			"follows; --map writes which became which, for everything outside the tracker that\n" +
+			"mentions one.\n\n" +
+			"Before the copy is kept it is read back, the old ids are put in place and the result is\n" +
+			"compared with DIR, which is not changed. Its README.md is not copied.",
+		Example: "  TRACKER server import SHOP docs/tasks --name 'Web shop' --map ids.tsv",
 		Args:    cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			root, err := dataDir(data)
@@ -231,7 +244,7 @@ func serverImportCmd() *cobra.Command {
 				return err
 			}
 			// Nothing is made for an import that cannot work.
-			if err := db.CheckKey(args[0]); err != nil {
+			if err := taskroll.CheckKey(args[0]); err != nil {
 				return err
 			}
 			if p, err := openAt(args[1]); err != nil {
@@ -250,16 +263,49 @@ func serverImportCmd() *cobra.Command {
 				return err
 			}
 			defer func() { _ = d.Close() }()
-			n, err := d.Import(args[0], args[1])
+			// The file is written before the project is kept, so there is no
+			// project whose old ids nobody can look up.
+			var ready func(db.Imported) error
+			if mapFile != "" {
+				ready = func(res db.Imported) error { return writeMap(mapFile, res.IDs) }
+			}
+			res, err := d.Import(args[0], args[1], name, ready)
 			if err != nil {
 				return err
 			}
-			out{cmd.OutOrStdout()}.printf("imported %d item(s) as %s into %s\n", n, args[0], filepath.Join(root, db.FileName))
+			o := out{cmd.OutOrStdout()}
+			o.printf("imported %d item(s) as %s into %s\n", res.Items, args[0], filepath.Join(root, db.FileName))
+			switch {
+			case len(res.IDs) == 0:
+				o.line("every item kept its id")
+			case mapFile != "":
+				o.printf("%d id(s) changed; %s has the old and the new ones\n", len(res.IDs), mapFile)
+			default:
+				o.printf("%d id(s) changed, the first from %s to %s\n", len(res.IDs), res.IDs[0][0], res.IDs[0][1])
+			}
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&name, "name", "", "what people call the project; default the name in the tracker's settings, else the key")
+	cmd.Flags().StringVar(&mapFile, "map", "", "write the old and the new ids to this new file, a pair a line with a tab between")
 	cmd.Flags().StringVar(&data, "data", "", "the server's data directory; default the one set up")
 	return cmd
+}
+
+func writeMap(path string, ids [][2]string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	w := bufio.NewWriter(f)
+	for _, id := range ids {
+		_, _ = fmt.Fprintf(w, "%s\t%s\n", id[0], id[1])
+	}
+	err = w.Flush()
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
 
 func serverExportCmd() *cobra.Command {
@@ -268,7 +314,9 @@ func serverExportCmd() *cobra.Command {
 		Use:   "export KEY DIR",
 		Short: "Write a project as a tracker's files",
 		Long: "Writes the project KEY to the new directory DIR as a repository keeps a tracker: the\n" +
-			"records, the archive, the settings and the generated markdown. The server may be running.",
+			"records, the archive, the settings and the generated markdown. The server may be running.\n\n" +
+			"The tracker keeps its ids and is of format 2. A repository can go on with it, and the\n" +
+			"next number after the last; it can also be imported again under the same key.",
 		Example: "  TRACKER server export SHOP docs/tasks",
 		Args:    cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -294,7 +342,6 @@ func serverExportCmd() *cobra.Command {
 
 func serverSetupCmd() *cobra.Command {
 	var flags serverSettings
-	var project string
 	cmd := &cobra.Command{
 		Use:   "setup",
 		Short: "Write this machine's server settings, and the database if there is none",
@@ -314,15 +361,14 @@ func serverSetupCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return setUpServer(cmd, s.with(flags), project)
+			return setUpServer(cmd, s.with(flags))
 		},
 	}
 	serverFlags(cmd, &flags)
-	cmd.Flags().StringVar(&project, "project", "", "key of the first project, for a new database, e.g. SHOP")
 	return cmd
 }
 
-func setUpServer(cmd *cobra.Command, s serverSettings, project string) error {
+func setUpServer(cmd *cobra.Command, s serverSettings) error {
 	in, isFile := cmd.InOrStdin().(*os.File)
 	terminal := isFile && term.IsTerminal(int(in.Fd()))
 	e, given := out{cmd.ErrOrStderr()}, cmd.Flags().Changed
@@ -377,24 +423,6 @@ func setUpServer(cmd *cobra.Command, s serverSettings, project string) error {
 		return err
 	}
 	fresh := err != nil
-	if fresh {
-		if project == "" {
-			if !terminal {
-				return errors.New("give --project, the first project's key: there is no terminal to ask on")
-			}
-			e.printf("Key of the first project, e.g. SHOP: ")
-			line, err := lines.ReadString('\n')
-			if err != nil {
-				return err
-			}
-			project = strings.TrimSpace(line)
-		}
-		if err := db.CheckKey(project); err != nil {
-			return err
-		}
-	} else if project != "" {
-		return fmt.Errorf("--project is for a new database, and %s has one", s.Data)
-	}
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
@@ -443,14 +471,10 @@ func setUpServer(cmd *cobra.Command, s serverSettings, project string) error {
 		if err != nil {
 			return err
 		}
-		err = d.NewProject(project)
-		if closeErr := d.Close(); err == nil {
-			err = closeErr
-		}
-		if err != nil {
+		if err := d.Close(); err != nil {
 			return err
 		}
-		o.printf("made a database in %s with the empty project %s\n", s.Data, project)
+		o.printf("made a database in %s; create its projects on the board, or import one\n", s.Data)
 	}
 	path, err := writeHomeJSON(serverFile, s)
 	if err != nil {
@@ -466,20 +490,42 @@ func setUpServer(cmd *cobra.Command, s serverSettings, project string) error {
 
 // reads are the shared commands that change nothing, which the log of
 // changes leaves out.
-var reads = [][]string{{"whoami"}, {"list"}, {"show"}, {"velocity"}, {"burndown"}, {"epic", "list"}, {"config", "show"}}
+var reads = [][]string{{"whoami"}, {"list"}, {"show"}, {"velocity"}, {"burndown"}, {"epic", "list"}, {"config", "show"}, {"project", "list"}}
 
-// runServed runs one shared command inside the server, as actor. It reports
-// whether the command is one that changes the tracker.
-func runServed(open func() (*taskroll.Project, error), actor string, args []string) (output string, write bool, err error) {
+// projectOf is the value of a command's own --project flag. It is needed
+// before the flags can be parsed, because the project's settings add some.
+func projectOf(args []string) (key string, given bool) {
+	for i, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "--project" && i+1 < len(args) {
+			key, given = args[i+1], true
+		} else if v, ok := strings.CutPrefix(a, "--project="); ok {
+			key, given = v, true
+		}
+	}
+	return key, given
+}
+
+// runServed runs one shared command inside the server, as actor, on the
+// projects view gives.
+func runServed(view *db.View, actor string, req web.CommandRequest) (ran web.Ran, err error) {
+	args := req.Args
 	// Only a command's own name may come first: the program's flags, help
 	// and completion are the client's business.
 	if len(args) == 0 || !isShared(args[:min(len(args), 2)]) {
-		return "", false, errors.New("the server does not run this command")
+		return ran, errors.New("the server does not run this command")
 	}
-	write = !slices.ContainsFunc(reads, func(r []string) bool {
+	ran.Write = !slices.ContainsFunc(reads, func(r []string) bool {
 		return len(args) >= len(r) && slices.Equal(args[:len(r)], r)
 	})
-	tr := &tracker{served: &served{open: open, actor: actor}}
+	s := &served{view: view, actor: actor, project: req.Project, component: req.Component}
+	// To edit, --project is where the task goes; to the rest, where they run.
+	if key, given := projectOf(args); given && args[0] != "edit" && key != s.project {
+		s.project, s.component = key, ""
+	}
+	tr := &tracker{served: s}
 	config := &cobra.Command{Use: "config", Args: cobra.NoArgs, RunE: groupRunE}
 	config.AddCommand(tr.configShowCmd())
 	program, group, _ := strings.Cut(hooks.Invocation, " ")
@@ -500,5 +546,6 @@ func runServed(open func() (*taskroll.Project, error), actor string, args []stri
 	root.SetIn(strings.NewReader(""))
 	root.SetArgs(append(strings.Fields(group), args...))
 	err = root.Execute()
-	return buf.String(), write, err
+	ran.Output, ran.Project = buf.String(), s.touched
+	return ran, err
 }

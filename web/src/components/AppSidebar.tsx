@@ -1,13 +1,25 @@
-import type { MouseEvent } from "react";
-import { Sidebar, SidebarContent, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
-import type { Meta } from "@/lib/api";
+import type { MouseEvent, ReactNode } from "react";
+import { Plus } from "lucide-react";
+import { Sidebar, SidebarContent, SidebarGroup, SidebarGroupAction, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
+import { ALL, type Meta, type Project } from "@/lib/api";
 import { EpicIcon } from "@/lib/epics";
-import { NO_FILTERS, hrefOf, type Go, type Route } from "@/lib/route";
+import { NO_FILTERS, isAll, hrefOf, type Go, type Route } from "@/lib/route";
 import type { Width } from "@/lib/prefs";
-import { ProjectIcon } from "./ProjectHeader";
+import { AllIcon, ProjectIcon } from "./ProjectHeader";
 import { ResizeHandle } from "./ResizeHandle";
 
-export function AppSidebar({ meta, route, go, width }: { meta: Meta | null; route: Route; go: Go; width: Width }) {
+interface Props {
+  meta: Meta | null;
+  hosted: boolean;
+  projects: Project[];
+  current: string; // the project shown, also behind an item's own page
+  route: Route;
+  go: Go;
+  width: Width;
+  onNewProject: () => void;
+}
+
+export function AppSidebar({ meta, hosted, projects, current, route, go, width, onNewProject }: Props) {
   const { setOpenMobile } = useSidebar();
   const link = (next: Route) => ({
     href: hrefOf(next),
@@ -18,24 +30,48 @@ export function AppSidebar({ meta, route, go, width }: { meta: Meta | null; rout
       go(next);
     },
   });
-  const name = meta?.name || "taskroll";
   const epics = (meta?.epics ?? []).filter((e) => e.open > 0);
+  const view = route.view === "item" ? "board" : route.view; // switching keeps the view
+  const project = (key: string, name: string, icon: ReactNode) => (
+    <SidebarMenuItem key={key}>
+      <SidebarMenuButton asChild isActive={current === key && !route.filters.epic}>
+        <a {...link({ view: hosted ? view : "board", project: key, item: null, filters: NO_FILTERS })} aria-current={current === key ? "true" : undefined}>
+          {icon}
+          <span className="truncate">{name}</span>
+        </a>
+      </SidebarMenuButton>
+    </SidebarMenuItem>
+  );
   return (
     <Sidebar className="md:top-13 md:h-[calc(100svh-(--spacing(13)))]">
       <SidebarContent className="gap-0 py-2">
         <SidebarGroup>
           <SidebarGroupLabel>Projects</SidebarGroupLabel>
+          {hosted && (
+            <SidebarGroupAction
+              aria-label="Create project"
+              title="Create project"
+              onClick={() => {
+                setOpenMobile(false);
+                onNewProject();
+              }}
+            >
+              <Plus />
+            </SidebarGroupAction>
+          )}
           <SidebarGroupContent>
-            <SidebarMenu>
-              <SidebarMenuItem>
-                <SidebarMenuButton asChild isActive={!route.filters.epic}>
-                  <a {...link({ view: "board", item: null, filters: NO_FILTERS })}>
-                    <ProjectIcon name={name} className="size-5.5 text-xs" />
-                    <span>{name}</span>
-                  </a>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            </SidebarMenu>
+            <nav aria-label="Projects">
+              <SidebarMenu>
+                {hosted ? (
+                  <>
+                    {projects.length > 0 && project(ALL, "All projects", <AllIcon className="size-5.5" />)}
+                    {projects.map((p) => project(p.key, p.name, <ProjectIcon name={p.name} className="size-5.5 text-xs" />))}
+                  </>
+                ) : (
+                  project("", meta?.name || "taskroll", <ProjectIcon name={meta?.name || "taskroll"} className="size-5.5 text-xs" />)
+                )}
+              </SidebarMenu>
+            </nav>
           </SidebarGroupContent>
         </SidebarGroup>
         {epics.length > 0 && (
@@ -46,7 +82,7 @@ export function AppSidebar({ meta, route, go, width }: { meta: Meta | null; rout
                 <SidebarMenu>
                   {epics.map((e) => {
                     // From the list, stay in the list; from elsewhere, the board.
-                    const next: Route = { view: route.view === "list" ? "list" : "board", item: null, filters: { ...NO_FILTERS, epic: e.id } };
+                    const next: Route = { view: route.view === "list" ? "list" : "board", project: current, item: null, filters: { ...NO_FILTERS, epic: e.id } };
                     const here = route.filters.epic === e.id;
                     return (
                       <SidebarMenuItem key={e.id}>
@@ -54,6 +90,7 @@ export function AppSidebar({ meta, route, go, width }: { meta: Meta | null; rout
                           <a {...link(next)} title={e.title} aria-current={here ? "true" : undefined}>
                             <EpicIcon id={e.id} className="size-5" />
                             <span className="min-w-0 flex-1 truncate">{e.title}</span>
+                            {hosted && isAll(current) && <span className="text-xs text-muted-foreground">{e.project}</span>}
                             <span className="text-xs text-muted-foreground tabular-nums" aria-label={`${e.open} open`}>
                               {e.open}
                             </span>

@@ -28,22 +28,22 @@ import (
 // maxReply bounds what is read back from a server.
 const maxReply = 64 << 20
 
-// serverHere is the server the working directory's config names, or "". A
-// config that does not read is reported by the command that needs it.
-func serverHere() string {
+// serverHere is the working directory's config when it names a server, or an
+// empty one. A config that does not read is reported by the command that
+// needs it.
+func serverHere() taskroll.Config {
 	wd, err := os.Getwd()
 	if err != nil {
-		return ""
+		return taskroll.Config{}
 	}
 	_, cfg, err := taskroll.FindConfig(wd)
 	if err != nil || cfg.Server == "" {
-		return ""
+		return taskroll.Config{}
 	}
-	origin, err := taskroll.ServerURL(cfg.Server)
-	if err != nil {
-		return ""
+	if cfg.Server, err = taskroll.ServerURL(cfg.Server); err != nil {
+		return taskroll.Config{}
 	}
-	return origin
+	return cfg
 }
 
 // onServer is why a command about files in the repository does not run.
@@ -55,11 +55,11 @@ func onServer(server string) error {
 var localCommands = []string{"init", "login", "logout", "server", "serve"}
 
 // sendTo makes c and its subcommands run on the server.
-func sendTo(server string, c *cobra.Command, parents []string) {
+func sendTo(here taskroll.Config, c *cobra.Command, parents []string) {
 	path := append(slices.Clone(parents), c.Name())
 	if c.HasSubCommands() {
 		for _, sub := range c.Commands() {
-			sendTo(server, sub, path)
+			sendTo(here, sub, path)
 		}
 		return
 	}
@@ -67,7 +67,7 @@ func sendTo(server string, c *cobra.Command, parents []string) {
 		return
 	}
 	if !isShared(path) {
-		c.RunE = func(*cobra.Command, []string) error { return onServer(server) }
+		c.RunE = func(*cobra.Command, []string) error { return onServer(here.Server) }
 		return
 	}
 	// The flags are the server's to parse: they depend on its settings.
@@ -78,11 +78,13 @@ func sendTo(server string, c *cobra.Command, parents []string) {
 		if err != nil {
 			return err
 		}
-		token, err := tokenFor(server)
+		token, err := tokenFor(here.Server)
 		if err != nil {
 			return err
 		}
-		output, err := send(cmd.Context(), server, token, append(slices.Clone(path), args...))
+		output, err := send(cmd.Context(), here.Server, token, web.CommandRequest{
+			Args: append(slices.Clone(path), args...), Project: here.Project, Component: here.Component,
+		})
 		_, _ = io.WriteString(cmd.OutOrStdout(), output)
 		return err
 	}
@@ -130,8 +132,8 @@ var client = &http.Client{
 }
 
 // send runs one command on the server and returns what it printed.
-func send(ctx context.Context, server, token string, args []string) (string, error) {
-	body, err := json.Marshal(web.CommandRequest{Args: args})
+func send(ctx context.Context, server, token string, command web.CommandRequest) (string, error) {
+	body, err := json.Marshal(command)
 	if err != nil {
 		return "", err
 	}
