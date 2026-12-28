@@ -17,7 +17,7 @@ export const keepIf = (typed: boolean) => {
   return { onInteractOutside: keep, onEscapeKeyDown: keep };
 };
 
-function Problem({ error }: { error: string }) {
+export function Problem({ error }: { error: string }) {
   if (!error) return null;
   return (
     <p role="alert" className="text-sm text-destructive first-letter:uppercase">

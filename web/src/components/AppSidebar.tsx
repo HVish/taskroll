@@ -1,9 +1,9 @@
 import type { MouseEvent, ReactNode } from "react";
-import { ListFilter, Plus } from "lucide-react";
+import { ListFilter, Plus, Trash2 } from "lucide-react";
 import { Sidebar, SidebarContent, SidebarGroup, SidebarGroupAction, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { ALL, type Meta, type Project } from "@/lib/api";
 import { EpicIcon } from "@/lib/epics";
-import { NO_FILTERS, isAll, hrefOf, itemLink, type Go, type Route } from "@/lib/route";
+import { NO_FILTERS, isAll, hrefOf, itemLink, trashOf, type Go, type Route } from "@/lib/route";
 import type { Width } from "@/lib/prefs";
 import { cn } from "@/lib/utils";
 import { AllIcon, ProjectIcon } from "./ProjectHeader";
@@ -134,6 +134,20 @@ export function AppSidebar({ meta, hosted, projects, current, route, go, width, 
                 </SidebarMenu>
               </nav>
             </SidebarGroupContent>
+          </SidebarGroup>
+        )}
+        {hosted && projects.length > 0 && current && (
+          <SidebarGroup className="mt-auto">
+            <SidebarMenu>
+              <SidebarMenuItem>
+                <SidebarMenuButton asChild isActive={route.view === "trash"}>
+                  <a {...link(trashOf(current))} aria-current={route.view === "trash" ? "page" : undefined}>
+                    <Trash2 aria-hidden className="mx-0.5" />
+                    <span>Trash</span>
+                  </a>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            </SidebarMenu>
           </SidebarGroup>
         )}
       </SidebarContent>

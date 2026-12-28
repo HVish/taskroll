@@ -1,9 +1,10 @@
-import { useState, type FormEvent } from "react";
-import { Columns3, Layers, List, Pencil, Zap } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
+import { Columns3, Ellipsis, Layers, List, Pencil, Trash2, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { ALL, type Project } from "@/lib/api";
-import { NO_FILTERS, boardOf, isAll, routeLink, type Go, type Route } from "@/lib/route";
+import { NO_FILTERS, boardOf, isAll, routeLink, trashOf, type Go, type Route } from "@/lib/route";
 import { cn } from "@/lib/utils";
 import { Crumb } from "./Crumb";
 
@@ -43,8 +44,7 @@ export function ProjectTag({ projects, id, brief }: { projects: Project[]; id?: 
 }
 
 // Name is the project's, and changes in place.
-function Name({ name, onRename }: { name: string; onRename: (name: string) => Promise<void> }) {
-  const [draft, setDraft] = useState<string | null>(null);
+function Name({ name, draft, setDraft, onRename }: { name: string; draft: string | null; setDraft: (draft: string | null) => void; onRename: (name: string) => Promise<void> }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const end = () => (setDraft(null), setError(""));
@@ -89,7 +89,10 @@ function Name({ name, onRename }: { name: string; onRename: (name: string) => Pr
 
 // ProjectHeader names the project and holds its views as tabs. The board and
 // the list are two looks at one selection, so the filters stay between them.
-export function ProjectHeader({ name, route, go, onRename }: { name: string; route: Route; go: Go; onRename?: (name: string) => Promise<void> }) {
+export function ProjectHeader({ name, route, go, hosted, menu, onRename, onDelete }: { name: string; route: Route; go: Go; hosted: boolean; menu: RefObject<HTMLButtonElement | null>; onRename?: (name: string) => Promise<void>; onDelete: () => void }) {
+  const [draft, setDraft] = useState<string | null>(null); // the name while it is being changed
+  const begun = useRef(false); // from the menu, which must leave the focus to the field
+  useEffect(() => setDraft(null), [route.project]);
   return (
     <header className="border-b px-4 pt-4 sm:px-6">
       <nav aria-label="Breadcrumb" className="text-xs text-muted-foreground">
@@ -103,7 +106,34 @@ export function ProjectHeader({ name, route, go, onRename }: { name: string; rou
       </nav>
       <h1 className="mt-1 flex items-center gap-2 text-xl font-semibold tracking-tight">
         {isAll(route.project) ? <AllIcon /> : <ProjectIcon name={name} />}
-        {onRename ? <Name key={route.project} name={name} onRename={onRename} /> : <span className="truncate">{name}</span>}
+        {onRename ? <Name key={route.project} name={name} draft={draft} setDraft={setDraft} onRename={onRename} /> : <span className="truncate">{name}</span>}
+        {hosted && draft === null && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button ref={menu} variant="ghost" size="icon-sm" aria-label="Project actions" title="Project actions">
+                <Ellipsis />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent className="min-w-44" onCloseAutoFocus={(e) => begun.current && ((begun.current = false), e.preventDefault())}>
+              {onRename && (
+                <DropdownMenuItem onSelect={() => ((begun.current = true), setDraft(name))}>
+                  <Pencil /> Rename
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem onSelect={() => go(trashOf(route.project))}>
+                <Trash2 /> Trash
+              </DropdownMenuItem>
+              {onRename && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem variant="destructive" onSelect={onDelete}>
+                    <Trash2 /> Delete project
+                  </DropdownMenuItem>
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
       </h1>
       <nav aria-label="Views" className="mt-2 -mb-px flex gap-1">
         {VIEWS.map(({ view, name, Icon }) => {

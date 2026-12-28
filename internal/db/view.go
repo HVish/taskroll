@@ -105,7 +105,7 @@ func (s *scope) seesKey(key string) bool {
 
 // open makes a project whose records are read and written through the view.
 func (v *View) open(p project) (*taskroll.Project, error) {
-	out, err := taskroll.NewProject([]byte(p.settings), &records{v, p.key, p.settings})
+	out, err := taskroll.NewProject([]byte(p.settings), &records{v, p})
 	if err != nil {
 		return nil, fmt.Errorf("project %s: %w", p.key, err)
 	}
@@ -225,14 +225,43 @@ func (v *View) Index(key string) (x *taskroll.Index, in []*taskroll.Project, err
 	return x, in, err
 }
 
-// find is the item an id leads to, by its present id or a former one.
-func (s *scope) find(id string) (now string, project int64, archived bool, err error) {
-	err = s.tx.QueryRow(`SELECT item.key, item.project, item.file IS NULL FROM issued JOIN item ON item.id = issued.item WHERE issued.key = ?`,
-		strings.ToUpper(id)).Scan(&now, &project, &archived)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && !s.sees(project) {
-		return "", 0, false, &taskroll.NoItemError{ID: id}
+// found is the item an id leads to.
+type found struct {
+	id       int64 // its row
+	key      string
+	project  project
+	file     int64 // 0 when it is archived
+	deletion int64 // 0 when it is not in the trash
+}
+
+// find finds an item by its present id or a former one, in the trash as well.
+func (s *scope) find(id string) (f found, err error) {
+	var in int64
+	err = s.tx.QueryRow(`SELECT item.id, item.key, item.project, ifnull(item.file, 0), ifnull(item.deletion, 0)
+		FROM issued JOIN item ON item.id = issued.item WHERE issued.key = ?`, strings.ToUpper(id)).Scan(&f.id, &f.key, &in, &f.file, &f.deletion)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return found{}, err
 	}
-	return now, project, archived, err
+	i := slices.IndexFunc(s.seen, func(p project) bool { return p.id == in })
+	if err != nil || i < 0 {
+		return found{}, &taskroll.NoItemError{ID: id}
+	}
+	f.project = s.seen[i]
+	return f, nil
+}
+
+// live is find for an item that has to be in its project.
+func (s *scope) live(id string) (found, error) {
+	f, err := s.find(id)
+	switch {
+	case err != nil:
+		return f, err
+	case f.deletion != 0:
+		return f, s.deleted(f)
+	case f.file == 0:
+		return f, &taskroll.ArchivedError{ID: f.key}
+	}
+	return f, nil
 }
 
 // On runs fn on the project that holds the item id leads to, with the id it
@@ -242,20 +271,12 @@ func (v *View) On(id string, fn func(p *taskroll.Project, id string) error) erro
 		var p *taskroll.Project
 		var now string
 		err := v.read(func(s *scope) error {
-			var in int64
-			var archived bool
-			var err error
-			if now, in, archived, err = s.find(id); err != nil {
+			f, err := s.live(id)
+			if err != nil {
 				return err
 			}
-			if archived {
-				return &taskroll.ArchivedError{ID: now}
-			}
-			for _, have := range s.seen {
-				if have.id == in {
-					p, err = v.open(have)
-				}
-			}
+			now = f.key
+			p, err = v.open(f.project)
 			return err
 		})
 		if err != nil {
@@ -328,7 +349,18 @@ func (s *scope) move(actor, id, fromKey, toKey string, e taskroll.Edit) (taskrol
 // redirect has whatever depends on an item, or closes it, name it by its new
 // id, in every project.
 func redirect(tx *sql.Tx, from, to string) error {
-	rows, err := tx.Query(`SELECT DISTINCT item.id, item.record FROM ref JOIN item ON item.id = ref.item WHERE ref.key = ? AND item.file IS NOT NULL`, from)
+	return rewriteRefs(tx, `ref.key = ?`, from, func(id string) string {
+		if id == from {
+			return to
+		}
+		return id
+	})
+}
+
+// rewriteRefs changes the references of the items that have one the condition
+// holds for: by gives the id each is to name, or none to take it out.
+func rewriteRefs(tx *sql.Tx, where, arg string, by func(id string) string) error {
+	rows, err := tx.Query(`SELECT DISTINCT item.id, item.record FROM ref JOIN item ON item.id = ref.item WHERE item.file IS NOT NULL AND `+where, arg)
 	if err != nil {
 		return err
 	}
@@ -350,13 +382,22 @@ func redirect(tx *sql.Tx, from, to string) error {
 		if err != nil {
 			return err
 		}
-		it := f.Items[0]
-		for _, refs := range [][]string{it.Depends, it.Closes} {
-			for i, r := range refs {
-				if named, ok := taskroll.KeyedRef(r); ok && named == from {
-					refs[i] = to + strings.TrimPrefix(strings.TrimSpace(r), from)
+		it := f.Records()[0]
+		for _, list := range []*[]string{&it.Depends, &it.Closes} {
+			var refs []string
+			for _, r := range *list {
+				if named, ok := taskroll.KeyedRef(r); ok {
+					to := by(named)
+					if to == "" {
+						continue
+					}
+					if to != named {
+						r = to + strings.TrimPrefix(strings.TrimSpace(r), named)
+					}
 				}
+				refs = append(refs, r)
 			}
+			*list = refs
 		}
 		if record, err = encode(it); err != nil {
 			return err
@@ -376,6 +417,9 @@ func redirect(tx *sql.Tx, from, to string) error {
 func (s *scope) links(in []project) (links taskroll.Links, hidden map[string]map[string]bool, err error) {
 	links = taskroll.Links{Items: map[string]taskroll.Link{}, Dependents: map[string][]string{}, Unseen: map[string]bool{}, Former: map[string][]string{}}
 	hidden = map[string]map[string]bool{}
+	if err := trashed(s.tx, hidden); err != nil {
+		return links, nil, err
+	}
 	ids := make([]string, len(in))
 	for i, p := range in {
 		ids[i] = strconv.FormatInt(p.id, 10)
@@ -398,47 +442,38 @@ func (s *scope) links(in []project) (links taskroll.Links, hidden map[string]map
 		return r.Err()
 	}
 	hide := func(item, ref string, waits bool) {
-		if hidden[item] == nil {
-			hidden[item] = map[string]bool{}
-		}
-		hidden[item][ref] = true
+		hideRef(hidden, item, ref)
 		if waits {
 			links.Unseen[item] = true
 		}
 	}
-	err = rows(`SELECT item.key, ref.key, ref.depends, target.key, target.project, target.open
-		FROM item JOIN ref ON ref.item = item.id JOIN issued ON issued.key = ref.key JOIN item target ON target.id = issued.item
-		WHERE item.project IN (@here) AND item.file IS NOT NULL
-		AND (target.project NOT IN (@here) OR target.file IS NULL OR target.key <> ref.key)`, func(r *sql.Rows) error {
+	// Only what the files do not say: a reference that leads out of them, or
+	// nowhere, or goes by a former id.
+	err = rows(`SELECT item.key, ref.key, ref.depends, ifnull(target.key, ''), ifnull(target.project, 0), ifnull(target.open, 1)
+		FROM item JOIN ref ON ref.item = item.id LEFT JOIN issued ON issued.key = ref.key LEFT JOIN item target ON target.id = issued.item
+		WHERE item.project IN (@here) AND item.file IS NOT NULL AND item.deletion IS NULL AND target.deletion IS NULL
+		AND (target.id IS NULL OR target.project NOT IN (@here) OR target.file IS NULL OR target.key <> ref.key)`, func(r *sql.Rows) error {
 		var item, ref, target string
 		var project int64
 		var depends, open bool
 		if err := r.Scan(&item, &ref, &depends, &target, &project, &open); err != nil {
 			return err
 		}
-		if s.sees(project) {
+		switch {
+		case target == "": // it can still name a project that is not shown
+			if s.hide[taskroll.Prefix(ref)] {
+				hide(item, ref, depends)
+			}
+		case s.sees(project):
 			links.Items[ref] = taskroll.Link{ID: target, Open: open}
-			return nil
-		}
-		hide(item, ref, depends && open)
-		return nil
-	})
-	// One that leads nowhere can still name such a project.
-	err = rows(`SELECT item.key, ref.key, ref.depends FROM item JOIN ref ON ref.item = item.id
-		WHERE item.project IN (@here) AND item.file IS NOT NULL AND NOT EXISTS (SELECT 1 FROM issued WHERE key = ref.key)`, func(r *sql.Rows) error {
-		var item, ref string
-		var depends bool
-		if err := r.Scan(&item, &ref, &depends); err != nil {
-			return err
-		}
-		if s.hide[taskroll.Prefix(ref)] {
-			hide(item, ref, depends)
+		default:
+			hide(item, ref, depends && open)
 		}
 		return nil
 	})
 	err = rows(`SELECT target.key, item.key, item.project
 		FROM item target JOIN issued ON issued.item = target.id JOIN ref ON ref.key = issued.key JOIN item ON item.id = ref.item
-		WHERE target.project IN (@here) AND ref.depends AND item.project NOT IN (@here) AND item.file IS NOT NULL ORDER BY item.id`, func(r *sql.Rows) error {
+		WHERE target.project IN (@here) AND ref.depends AND item.project NOT IN (@here) AND item.file IS NOT NULL AND item.deletion IS NULL ORDER BY item.id`, func(r *sql.Rows) error {
 		var target, item string
 		var project int64
 		if err := r.Scan(&target, &item, &project); err != nil {
@@ -450,7 +485,7 @@ func (s *scope) links(in []project) (links taskroll.Links, hidden map[string]map
 		return nil
 	})
 	err = rows(`SELECT item.key, issued.key FROM item JOIN issued ON issued.item = item.id
-		WHERE item.project IN (@here) AND item.file IS NOT NULL AND issued.key <> item.key ORDER BY issued.key`, func(r *sql.Rows) error {
+		WHERE item.project IN (@here) AND item.file IS NOT NULL AND item.deletion IS NULL AND issued.key <> item.key ORDER BY issued.key`, func(r *sql.Rows) error {
 		var item, former string
 		if err := r.Scan(&item, &former); err != nil {
 			return err
@@ -463,23 +498,36 @@ func (s *scope) links(in []project) (links taskroll.Links, hidden map[string]map
 	return links, hidden, err
 }
 
-// strip takes out of files what names a project the account may not see.
+// strip takes out of files the references that are hidden, and what else
+// names a project the account may not see.
 func (s *scope) strip(files []*taskroll.File, hidden map[string]map[string]bool) {
+	withoutRefs(files, hidden)
 	if len(s.hide) == 0 {
 		return
 	}
-	strip := func(it *taskroll.Item) {
-		if refs := hidden[it.ID]; refs != nil {
-			it.Depends, it.Closes = slices.DeleteFunc(it.Depends, unseen(refs)), slices.DeleteFunc(it.Closes, unseen(refs))
-		}
+	each(files, func(it *taskroll.Item) {
 		for i, c := range it.Comments {
 			it.Comments[i] = taskroll.WithoutProject(c, s.seesKey)
 		}
+	})
+}
+
+func withoutRefs(files []*taskroll.File, hidden map[string]map[string]bool) {
+	if len(hidden) == 0 {
+		return
 	}
+	each(files, func(it *taskroll.Item) {
+		if refs := hidden[it.ID]; refs != nil {
+			it.Depends, it.Closes = slices.DeleteFunc(it.Depends, unseen(refs)), slices.DeleteFunc(it.Closes, unseen(refs))
+		}
+	})
+}
+
+func each(files []*taskroll.File, fn func(it *taskroll.Item)) {
 	for _, f := range files {
-		strip(&f.Epic)
+		fn(&f.Epic)
 		for i := range f.Items {
-			strip(&f.Items[i])
+			fn(&f.Items[i])
 		}
 	}
 }
@@ -499,7 +547,7 @@ type writing struct {
 	open    *taskroll.Project
 	have    *contents
 	hidden  map[string]map[string]bool
-	raw     map[string]taskroll.Item // the items as they are, where strip took something out
+	raw     map[string]taskroll.Item // the items as they are, where strip can take something out
 }
 
 func (s *scope) writing(key string) (*writing, error) {
@@ -507,7 +555,7 @@ func (s *scope) writing(key string) (*writing, error) {
 	if err != nil {
 		return nil, err
 	}
-	w := &writing{s: s, project: p, raw: map[string]taskroll.Item{}}
+	w := &writing{s: s, project: p, raw: map[string]taskroll.Item{}, hidden: map[string]map[string]bool{}}
 	if w.open, err = s.v.open(p); err != nil {
 		return nil, err
 	}
@@ -515,23 +563,30 @@ func (s *scope) writing(key string) (*writing, error) {
 		return nil, err
 	}
 	if len(s.hide) > 0 {
-		if _, w.hidden, err = s.links([]project{p}); err != nil {
-			return nil, err
-		}
-		for _, f := range w.have.files {
-			for _, it := range f.Records() {
-				it.Depends, it.Closes, it.Comments = slices.Clone(it.Depends), slices.Clone(it.Closes), slices.Clone(it.Comments)
-				w.raw[it.ID] = it
-			}
-		}
-		s.strip(w.have.files, w.hidden)
+		_, w.hidden, err = s.links([]project{p})
+	} else { // only what is in the trash can be hidden, which is quicker to find
+		err = trashed(s.tx, w.hidden)
 	}
+	if err != nil {
+		return nil, err
+	}
+	each(w.have.files, func(it *taskroll.Item) {
+		if len(s.hide) > 0 || w.hidden[it.ID] != nil {
+			raw := *it
+			raw.Depends, raw.Closes, raw.Comments = slices.Clone(it.Depends), slices.Clone(it.Closes), slices.Clone(it.Comments)
+			w.raw[it.ID] = raw
+		}
+	})
+	s.strip(w.have.files, w.hidden)
 	w.Writing = taskroll.Writing{
 		Files: w.have.files,
 		Next:  func() (string, error) { return nextID(s.tx, p) },
-		Find: func(id string) (string, bool) {
-			now, _, _, err := s.find(id)
-			return now, err == nil
+		Find: func(id string) (string, error) {
+			f, err := s.find(id)
+			if err == nil && f.deletion != 0 {
+				err = s.deleted(f)
+			}
+			return f.key, err
 		},
 	}
 	return w, nil
@@ -587,22 +642,31 @@ func (w *writing) restore(it *taskroll.Item) {
 
 // records is one project's, as taskroll.Records.
 type records struct {
-	v             *View
-	key, settings string // the settings the project was opened with
+	v *View
+	p project // as it was opened
+}
+
+// same finds the project again. One that has been deleted since, and its key
+// used for another, is not it.
+func (r *records) same(s *scope) error {
+	p, err := s.project(r.p.key)
+	if err == nil && p.id != r.p.id {
+		return &NoProjectError{r.p.key}
+	}
+	return err
 }
 
 func (r *records) Load() (files []*taskroll.File, links taskroll.Links, err error) {
 	err = r.v.read(func(s *scope) error {
-		p, err := s.project(r.key)
-		if err != nil {
+		if err := r.same(s); err != nil {
 			return err
 		}
-		c, err := r.v.db.load(s.tx, p)
+		c, err := r.v.db.load(s.tx, r.p)
 		if err != nil {
 			return err
 		}
 		var hidden map[string]map[string]bool
-		if links, hidden, err = s.links([]project{p}); err != nil {
+		if links, hidden, err = s.links([]project{r.p}); err != nil {
 			return err
 		}
 		s.strip(c.files, hidden)
@@ -614,7 +678,10 @@ func (r *records) Load() (files []*taskroll.File, links taskroll.Links, err erro
 
 func (r *records) Write(fn func(w *taskroll.Writing) (taskroll.Change, error)) error {
 	return r.v.write(func(s *scope) error {
-		w, err := s.writing(r.key)
+		if err := r.same(s); err != nil {
+			return err
+		}
+		w, err := s.writing(r.p.key)
 		if err != nil {
 			return err
 		}
@@ -622,7 +689,7 @@ func (r *records) Write(fn func(w *taskroll.Writing) (taskroll.Change, error)) e
 		if err != nil {
 			return err
 		}
-		if r.settings != w.project.settings {
+		if r.p.settings != w.project.settings {
 			if err := w.recheck(c.Files); err != nil {
 				return err
 			}

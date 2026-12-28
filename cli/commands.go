@@ -216,8 +216,8 @@ func (tr *tracker) showCmd() *cobra.Command {
 				kv("note", n)
 			}
 			kv("link", r.URL)
-			if it.Description != "" {
-				o.printf("\n%s\n", it.Description)
+			if text := it.Description + strings.TrimSpace(it.Intro); text != "" {
+				o.printf("\n%s\n", text)
 			}
 			for _, c := range it.Comments {
 				who := c.Author

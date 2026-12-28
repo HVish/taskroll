@@ -101,6 +101,15 @@ type Projects interface {
 	On(id string, fn func(p *taskroll.Project, id string) error) error
 	// Move edits an item and takes it to the project key.
 	Move(actor, id, key string, e taskroll.Edit) (taskroll.Item, error)
+	// Delete puts an item in the trash, if confirm agrees to how many tasks
+	// go with it; Restore takes it out again. Trash lists what is there.
+	Delete(actor, id string, confirm func(it taskroll.Item, tasks int) error) (db.Deleted, error)
+	Restore(id string) (db.Deleted, error)
+	Trash(key string) ([]db.Deleted, error)
+	// Holds counts what is in a project, and DeleteProject deletes it for good
+	// when typed is its key.
+	Holds(key string) (db.Holds, error)
+	DeleteProject(key, typed string) (db.Holds, error)
 }
 
 // tracker is a repository's one project. It has no key to ask for it by.
@@ -135,6 +144,17 @@ func (t tracker) On(id string, fn func(*taskroll.Project, string) error) error {
 	}
 	return fn(p, id)
 }
+
+// ErrNoTrash is why nothing is deleted from a repository's tracker.
+var ErrNoTrash = errors.New("a repository's tracker has no trash: Git keeps what was there; to give an item up, set its status to dropped")
+
+func (t tracker) Delete(string, string, func(taskroll.Item, int) error) (db.Deleted, error) {
+	return db.Deleted{}, ErrNoTrash
+}
+func (t tracker) Restore(string) (db.Deleted, error)             { return db.Deleted{}, ErrNoTrash }
+func (t tracker) Trash(string) ([]db.Deleted, error)             { return nil, ErrNoTrash }
+func (t tracker) Holds(string) (db.Holds, error)                 { return db.Holds{}, errOneProject }
+func (t tracker) DeleteProject(string, string) (db.Holds, error) { return db.Holds{}, errOneProject }
 
 func (t tracker) Move(string, string, string, taskroll.Edit) (taskroll.Item, error) {
 	return taskroll.Item{}, errOneProject
@@ -245,6 +265,11 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/projects", s.listProjects)
 	mux.HandleFunc("POST /api/projects", s.newProject)
 	mux.HandleFunc("POST /api/projects/{key}/rename", s.renameProject)
+	mux.HandleFunc("GET /api/projects/{key}/holds", s.holds)
+	mux.HandleFunc("POST /api/projects/{key}/delete", s.deleteProject)
+	mux.HandleFunc("GET /api/trash", s.trash)
+	mux.HandleFunc("POST /api/items/{id}/delete", s.deleteItem)
+	mux.HandleFunc("POST /api/items/{id}/restore", s.restoreItem)
 	mux.HandleFunc("GET /api/meta", s.meta)
 	mux.HandleFunc("GET /api/items", s.items)
 	mux.HandleFunc("GET /api/items/{id}", s.item)
@@ -353,11 +378,11 @@ func notice(w http.ResponseWriter, status int, title, body string) {
 }
 
 // viewPaths are the UI's own addresses beside the board at / and the items.
-var viewPaths = []string{"/list", "/epics"}
+var viewPaths = []string{"/list", "/epics", "/trash"}
 
 // projectPath is a view of one project, or of all of them. A key is typed in
 // any case, like an id.
-var projectPath = regexp.MustCompile(`^/projects/((?i:all|[A-Z][A-Z0-9]{1,9}))(?:/(?:list|epics))?$`)
+var projectPath = regexp.MustCompile(`^/projects/((?i:all|[A-Z][A-Z0-9]{1,9}))(?:/(?:list|epics|trash))?$`)
 
 // isPage reports whether a path is one the application shell answers, so a
 // printed or linked URL with the token lands where it points.
@@ -755,8 +780,12 @@ func failed(w http.ResponseWriter, err error) {
 	status := http.StatusInternalServerError
 	if noItem, noProject := (*taskroll.NoItemError)(nil), (*db.NoProjectError)(nil); errors.As(err, &noItem) || errors.As(err, &noProject) {
 		status = http.StatusNotFound
-	} else if archived := (*taskroll.ArchivedError)(nil); errors.As(err, &archived) {
+	} else if archived, deleted := (*taskroll.ArchivedError)(nil), (*taskroll.DeletedError)(nil); errors.As(err, &archived) {
 		status = http.StatusGone
+	} else if errors.As(err, &deleted) {
+		// restore is what to restore to have it back: the item, or its epic.
+		writeJSON(w, http.StatusGone, map[string]string{"error": err.Error(), "restore": cmp.Or(deleted.With, deleted.ID)})
+		return
 	}
 	fail(w, status, err)
 }
@@ -764,8 +793,8 @@ func failed(w http.ResponseWriter, err error) {
 // unprocessable answers a write that did not work, which is the client's to
 // fix.
 func unprocessable(w http.ResponseWriter, err error) {
-	noProject, archived := (*db.NoProjectError)(nil), (*taskroll.ArchivedError)(nil)
-	if errors.As(err, &noProject) || errors.As(err, &archived) {
+	noProject, archived, deleted := (*db.NoProjectError)(nil), (*taskroll.ArchivedError)(nil), (*taskroll.DeletedError)(nil)
+	if errors.As(err, &noProject) || errors.As(err, &archived) || errors.As(err, &deleted) {
 		failed(w, err)
 		return
 	}

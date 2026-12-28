@@ -61,6 +61,10 @@ func deniedServer(t *testing.T, data string) (at string, browser *http.Client, c
 	if _, err := all.Move("ana", "SHOP-4", "HID", taskroll.Edit{Epic: "HID-1"}); err != nil {
 		t.Fatal(err)
 	}
+	put("HID", taskroll.NewTask{Title: "Concealed in the trash"}) // HID-5
+	if _, err := all.Delete("ana", "HID-5", func(taskroll.Item, int) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
 
 	srv := httptest.NewUnstartedServer(nil)
 	at = "http://" + srv.Listener.Addr().String()
@@ -126,7 +130,7 @@ func TestDeniedProjectOverHTTP(t *testing.T) {
 	}
 	for _, path := range []string{
 		"/", "/projects/all", "/projects/SHOP", "/projects/SHOP/list", "/api/projects", "/api/meta", "/api/meta?project=SHOP", "/api/items?all=1", "/api/items?all=1&project=SHOP",
-		"/api/items?text=conceal&all=1", "/api/items?blocked=1", "/api/epics", "/api/epics?project=SHOP",
+		"/api/items?text=conceal&all=1", "/api/items?blocked=1", "/api/epics", "/api/epics?project=SHOP", "/api/trash", "/api/trash?project=SHOP", "/api/projects/SHOP/holds",
 		"/api/items/SHOP-1", "/api/items/SHOP-2", "/api/items/SHOP-3",
 	} {
 		status, body := call(t, browser, http.MethodGet, at+path, "", nil)
@@ -147,7 +151,9 @@ func TestDeniedProjectOverHTTP(t *testing.T) {
 		{"GET", "/api/items?project=%s", ""}, {"GET", "/api/meta?project=%s", ""}, {"GET", "/api/epics?project=%s", ""},
 		{"GET", "/api/items/%s-2", ""}, {"POST", "/api/items/%s-2/status", `{"status":"done"}`},
 		{"POST", "/api/items/%s-2/comments", `{"body":"x"}`}, {"POST", "/api/items/%s-2/edit", `{"title":{"from":"x","to":"y"}}`},
-		{"POST", "/api/projects/%s/rename", `{"name":"x"}`},
+		{"POST", "/api/projects/%s/rename", `{"name":"x"}`}, {"POST", "/api/projects/%s/delete", `{"typed":"%[1]s"}`}, {"GET", "/api/projects/%s/holds", ""},
+		{"POST", "/api/items/%s-2/delete", `{}`}, {"POST", "/api/items/%s-1/delete", `{"tasks":2}`}, {"POST", "/api/items/%s-4/delete", `{}`},
+		{"POST", "/api/items/%s-2/restore", `{}`}, {"POST", "/api/items/%s-5/restore", `{}`}, {"GET", "/api/items/%s-5", ""}, {"GET", "/api/trash?project=%s", ""},
 		{"POST", "/api/epics", `{"project":"%s","title":"x"}`}, {"POST", "/api/items/%s-1/edit", `{"intro":{"from":"","to":"x"}}`},
 		{"POST", "/api/tasks", `{"project":"%s","epic":"%[1]s-1","title":"x"}`},
 		{"POST", "/api/tasks", `{"project":"SHOP","epic":"%s-1","title":"x"}`},
@@ -183,7 +189,7 @@ func TestDeniedProjectOverHTTP(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"project", "list"}, {"list", "--all"}, {"list", "--all", "--json"}, {"list", "--all", "--json", "--project", "all"}, {"epic", "list", "--project", "all"},
-		{"show", "SHOP-1"}, {"show", "SHOP-2"}, {"show", "SHOP-2", "--json"}, {"show", "SHOP-3"}, {"velocity"}, {"burndown"}, {"edit", "--help"}, {"add", "--help"},
+		{"show", "SHOP-1"}, {"show", "SHOP-2"}, {"show", "SHOP-2", "--json"}, {"show", "SHOP-3"}, {"trash"}, {"trash", "--project", "all"}, {"trash", "--json"}, {"velocity"}, {"burndown"}, {"edit", "--help"}, {"add", "--help"},
 	} {
 		status, body := command(args...)
 		if status != http.StatusOK {
@@ -195,6 +201,7 @@ func TestDeniedProjectOverHTTP(t *testing.T) {
 		{"list", "--project", "?"}, {"add", "--project", "?", "--epic", "?-1", "--title", "x"}, {"epic", "new", "--project", "?", "--title", "x"},
 		{"show", "?-2"}, {"done", "?-2"}, {"edit", "?-2", "--title", "x"}, {"comment", "?-2", "--body", "x"}, {"list", "--depends-on", "?-2"},
 		{"edit", "SHOP-3", "--project", "?", "--epic", "?-1"}, {"edit", "SHOP-3", "--add-depends", "?-2"}, {"edit", "SHOP-2", "--remove-depends", "?-2"}, {"project", "rename", "?", "--name", "x"},
+		{"delete", "?-2"}, {"delete", "?-1", "--with-tasks"}, {"restore", "?-5"}, {"show", "?-5"}, {"trash", "--project", "?"}, {"delete", "?"}, {"project", "delete", "?"},
 		{"config", "show", "--project", "?"}, {"archive", "--project", "?"}, {"burndown", "--project", "?"}, {"velocity", "--project", "?"},
 	} {
 		ask := func(key string) (int, string) {

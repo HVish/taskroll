@@ -199,6 +199,8 @@ The key and the format stay as they are. Settings that a record would no longer 
 
 **Back up the data directory as a whole.** It holds the tasks (`taskroll.db`), the tokens' hashes (`server/tokens.json`) and the log of every change (`server/audit.jsonl`). A plain copy of a database can catch it in the middle of a write, so copy that file with `sqlite3 taskroll.db ".backup copy.db"`, which is safe while the server runs. Run it where the server runs: a container and its host may not see each other's locks.
 
+**Copy the database before an upgrade.** A new release brings `taskroll.db` up to date when it first opens it, with any command, and an earlier release refuses it from then on. To go back, stop the server, put the copy in its place (without a `taskroll.db-journal` beside it), and run the earlier release; what was written since the copy is lost.
+
 ### Projects
 
 One server holds many projects. Each has a key, such as `SHOP`, that never changes, and a name that can. A key is 2 to 10 letters and digits, starting with a letter, so a whole word will do.
@@ -213,9 +215,9 @@ taskroll list --project API                      # another project, for one comm
 taskroll edit SHOP-2 --project API --epic API-1  # move it
 ```
 
-- **Ids are `KEY-N`**, epics included, from one counter per project. A number is never given out twice, and there is nothing to choose, so `--id`, `--series` and `--slug` are refused.
+- **Ids are `KEY-N`**, epics included, from one counter per project. A number is not given out twice while the project exists, and there is nothing to choose, so `--id`, `--series` and `--slug` are refused.
 - **Capitals do not matter** in a key or an id you type, in a command, a link or a dependency: `shop-2` is `SHOP-2`.
-- **A task can move to another project.** It gets a new id there. The old one leads to it for good: in commands, in links and in what other tasks depend on. An epic stays where it is.
+- **A task can move to another project.** It gets a new id there. The old one leads to it, in commands, in links and in what other tasks depend on, for as long as the project it left exists. An epic stays where it is.
 - **A task can wait for one in any project**: `--depends API-7`. A condition in words must not begin with an id.
 - **A component** says which part of a project a task is about, for a project of several repositories. `"component": "api"` in a repository's `.taskroll.json` (`init --component api`) is given to what is added there; `--component` on `add`, `edit` and `list` sets or picks another. There is no list to keep: the ones in use are offered.
 - **Every account that may sign in sees and changes every project**, and may create one. If you ever need projects that some accounts cannot see, know that two things tell of them today: a former id says that its task moved, and a new project is refused a key that is taken.
@@ -223,6 +225,24 @@ taskroll edit SHOP-2 --project API --epic API-1  # move it
 All of it can be done in the browser, from the first project on: the + beside "Open epics" and the Epics view create an epic, and so does Create in a project that has none yet. An epic's title and description change where the epic is open.
 
 The board of one project is at `/projects/SHOP`, and that of all together at `/projects/all`.
+
+### Deleting
+
+```sh
+taskroll delete SHOP-2                           # to the project's trash
+taskroll delete SHOP-1 --with-tasks              # an epic and the tasks it has
+taskroll trash                                   # what is there, when it was deleted and by whom
+taskroll restore SHOP-1                          # back as it was, with the tasks that went with it
+```
+
+On the board, Delete is in the menu (three dots) of an open item, and Trash is at the foot of the sidebar.
+
+- **What is in the trash is in no view, list, count, search or export.** Work that depended on it no longer waits, and waits again once it is restored. Its ids are not given out again; they lead to a note of who deleted it and when.
+- **An epic takes its tasks with it**, and brings back exactly those. A task deleted before its epic comes back only after the epic.
+- **Nothing leaves the trash for good**, except with its project.
+- **Deleting a project is final.** Everything in it goes: items, trash, archive and ids. Its key is free again and numbers start at 1, so an old link may lead to something new. Tasks that had moved to another project stay there, without their ids of the deleted one. Dependencies on its items are removed elsewhere; text is left as written. Only a person signed in on the board can do it, in the project's menu, by typing the key. No command does, so an agent with a token cannot. Take an export or a copy of the database first if you may want it back.
+
+In a repository there is no trash: Git has what was there, and the status `dropped` gives an item up.
 
 ### Moving a tracker in or out
 
@@ -236,7 +256,7 @@ Run both where the server's data is. Import gives every record of a repository's
 
 An export is a tracker of [format 2](#compatibility), with the same ids. Put it in a repository, point `.taskroll.json` at it, and it goes on from there with every command; or import it into a server under the same key.
 
-It is a snapshot of one project, not a backup: it has no tokens and no log, and what is archived is in it only as the archive's lines, without comments or former ids. Back up the [data directory](#hosting-trackers) for that. To take several projects elsewhere use `--all`, which writes them as of one moment; between two single exports a task can move, and be in both or in neither.
+It is a snapshot of one project, not a backup: it has no tokens and no log, and what is archived is in it only as the archive's lines, without comments or former ids. What is in the [trash](#deleting) is left out, and its numbers stay spent. Back up the [data directory](#hosting-trackers) for that. To take several projects elsewhere use `--all`, which writes them as of one moment; between two single exports a task can move, and be in both or in neither.
 
 ## Working in parallel
 

@@ -184,16 +184,16 @@ func everything(_, _ string) bool { return true }
 // hostedConfig ties the board and the commands to the projects in store that
 // the rule may gives each account.
 func hostedConfig(store *db.DB, origin string, may db.Access) web.HostedConfig {
-	view := func(account string) *db.View {
-		v := store.For(account, may)
+	board := func(account string) db.Board {
+		v := store.Board(account, may)
 		v.Link = func(id string) string { return web.ItemURL(origin, id) }
 		return v
 	}
 	return web.HostedConfig{
 		URL:      origin,
-		Projects: func(account string) web.Projects { return view(account) },
+		Projects: func(account string) web.Projects { return board(account) },
 		Run: func(account, actor string, req web.CommandRequest) (web.Ran, error) {
-			return runServed(view(account), actor, req)
+			return runServed(board(account).View, actor, req) // which deletes no project
 		},
 		Check: store.Check,
 	}
@@ -325,8 +325,9 @@ func serverExportCmd() *cobra.Command {
 			"moment. Take projects that share tasks this way: between two exports, a task that moves\n" +
 			"would be in both or in neither.\n\n" +
 			"An export is a snapshot of a project and not a backup: tokens and the log are not in it,\n" +
-			"and what is archived comes back only as its line in the archive. To back up, copy the\n" +
-			"data directory; see TRACKER server --help.",
+			"and what is archived comes back only as its line in the archive. What is in the trash is\n" +
+			"left out, though its numbers stay spent. To back up, copy the data directory; see\n" +
+			"TRACKER server --help.",
 		Example: "  TRACKER server export SHOP docs/tasks\n  TRACKER server export --all out",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if all {
@@ -561,7 +562,7 @@ func setUpServer(cmd *cobra.Command, s serverSettings) error {
 
 // reads are the shared commands that change nothing, which the log of
 // changes leaves out.
-var reads = [][]string{{"whoami"}, {"list"}, {"show"}, {"velocity"}, {"burndown"}, {"epic", "list"}, {"config", "show"}, {"project", "list"}}
+var reads = [][]string{{"whoami"}, {"list"}, {"show"}, {"velocity"}, {"burndown"}, {"epic", "list"}, {"config", "show"}, {"project", "list"}, {"trash"}}
 
 // projectOf is the value of a command's own --project flag. It is needed
 // before the flags can be parsed, because the project's settings add some.
@@ -625,6 +626,6 @@ func runServed(view *db.View, actor string, req web.CommandRequest) (ran web.Ran
 	root.SetIn(strings.NewReader(""))
 	root.SetArgs(append(strings.Fields(group), args...))
 	err = root.Execute()
-	ran.Output, ran.Project = buf.String(), s.touched
+	ran.Output, ran.Project, ran.Detail = buf.String(), s.touched, s.detail
 	return ran, err
 }

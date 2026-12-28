@@ -67,6 +67,29 @@ export interface Project {
   name: string;
 }
 
+// Deleted is one thing in the trash: an item, or an epic and the tasks that
+// went with it.
+export interface Deleted {
+  id: string;
+  type: string;
+  title: string;
+  project: string;
+  tasks?: number;
+  epic?: string; // the one a task goes back to
+  held?: boolean; // that epic is in the trash too, and has to come back first
+  at: string;
+  by: string;
+}
+
+// Holds is how much is in a project.
+export interface Holds {
+  epics: number;
+  tasks: number;
+  entries: number; // items that are in no epic
+  trashed: number;
+  archived: number;
+}
+
 export interface Meta {
   name?: string;
   project?: string; // the key; none for a tracker without one, or for all projects
@@ -139,12 +162,14 @@ export interface Edit {
 }
 
 // ApiError carries the item as it is now when an edit was refused because
-// somebody else changed it first.
+// somebody else changed it first, and the id to restore to have back one that
+// is in the trash.
 export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
     readonly item?: Row,
+    readonly restore?: string,
   ) {
     super(message);
   }
@@ -169,8 +194,8 @@ async function call<T>(path: string, body?: unknown): Promise<T> {
   const res = await fetch(API + path, init);
   const data = await res.json().catch(() => ({ error: res.statusText }));
   if (!res.ok) {
-    const { error, item } = data as { error?: string; item?: Row };
-    throw new ApiError(error || res.statusText, res.status, item);
+    const { error, item, restore } = data as { error?: string; item?: Row; restore?: string };
+    throw new ApiError(error || res.statusText, res.status, item, restore);
   }
   return data as T;
 }
@@ -202,6 +227,12 @@ export const api = {
   // The rest exists on a hosted server only.
   newProject: (p: Project) => call<Project>("/projects", p),
   renameProject: (key: string, name: string) => call<Project>("/projects/" + encodeURIComponent(key) + "/rename", { name }),
+  holds: (key: string) => call<Holds>("/projects/" + encodeURIComponent(key) + "/holds"),
+  deleteProject: (key: string, typed: string) => call<Holds>("/projects/" + encodeURIComponent(key) + "/delete", { typed }),
+  // tasks is how many the person was told go with an epic.
+  deleteItem: (id: string, tasks: number) => call<Deleted>(itemApi(id) + "/delete", { tasks }),
+  restore: (id: string) => call<Deleted>(itemApi(id) + "/restore", {}),
+  trash: (project: string) => call<Deleted[]>("/trash?" + of(project)),
   logout: () => call<object>("/logout", {}),
   tokens: () => call<AccessToken[]>("/tokens"),
   createToken: (name: string) => call<AccessToken & { token: string }>("/tokens", { name }),

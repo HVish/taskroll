@@ -25,9 +25,9 @@ type Writing struct {
 	Files []*File // every one of the project's
 	// Next gives out the next id of a project with a key.
 	Next func() (string, error)
-	// Find returns the id the item called id goes by now, in any project.
-	// Nil where only Files can be asked.
-	Find func(id string) (string, bool)
+	// Find returns the id the item called id goes by now, in any project, or
+	// why it cannot be named. Nil where only Files can be asked.
+	Find func(id string) (string, error)
 }
 
 // Links are what connects a project's items to those that are not in its

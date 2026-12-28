@@ -144,6 +144,18 @@ func (e *ArchivedError) Error() string {
 	return e.ID + " is archived; its text is in the project's archive, which an export holds"
 }
 
+// DeletedError means the item ID is in its project's trash. With is the epic
+// it went there with, if it did.
+type DeletedError struct{ ID, With, By, At string }
+
+func (e *DeletedError) Error() string {
+	with, back := "", e.ID
+	if e.With != "" {
+		with, back = " with its epic "+e.With, e.With
+	}
+	return fmt.Sprintf("%s was deleted%s by %s on %s; restore %s from the project's trash, or with taskroll restore %s", e.ID, with, e.By, e.At[:min(len(e.At), len(time.DateOnly))], back, back)
+}
+
 // SetStatus moves an item through the workflow. Reaching done stamps the
 // ship date (day, today when empty); reaching done or dropped stamps who
 // closed it and when. Reopening clears all three, since a reopened item has
