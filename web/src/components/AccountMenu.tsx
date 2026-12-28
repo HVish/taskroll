@@ -48,7 +48,7 @@ export function AccountMenu({ actor, hosted, onError }: { actor: string; hosted:
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <button type="button" aria-label={`Account: ${actor}`} className="rounded-full border border-primary/35 p-[3px] outline-none hover:border-primary/70 focus-visible:ring-3 focus-visible:ring-ring/50">
+          <button type="button" aria-label={`Account: ${actor}`} className="block rounded-full outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
             <Avatar name={actor} />
           </button>
         </DropdownMenuTrigger>

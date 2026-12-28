@@ -569,7 +569,7 @@ func (h *Hosted) identify(ctx context.Context, p *oidc.Provider, conf *oauth2.Co
 	if id.Subject == "" {
 		return "", "", errors.New("the id_token names no account")
 	}
-	return id.Subject, nameOf(id.Subject, claims.Username, claims.Name), nil
+	return id.Subject, nameOf(id.Subject, claims.Name, claims.Username), nil
 }
 
 // nameOf is the first of the names that can be shown for an account. Its id

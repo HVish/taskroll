@@ -169,7 +169,7 @@ export function ChildItems({ epic, meta, setEpic, onOpen, onCreate, onChanged, o
                 <span className="flex items-center gap-2 @max-xl:hidden">
                   <span className="flex w-7 justify-center">{row.size && <SizeBadge size={row.size} />}</span>
                   {assigned && (
-                    <span className="flex w-5">
+                    <span className="flex w-6">
                       <AssigneeAvatar row={row} />
                     </span>
                   )}

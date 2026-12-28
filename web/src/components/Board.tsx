@@ -76,13 +76,14 @@ export function Board({ rows, projects, only, showDone, hiddenDone, onShowAllDon
                     {row.epic && <EpicTag id={row.epic} onOpen={onOpen} />}
                     <LabelTags row={row} />
                   </div>
-                  <div className="mt-2.5 flex items-center gap-1.5 text-xs">
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs">
                     <TypeIcon type={row.type} />
-                    <span className={cn("font-medium text-muted-foreground", status === "done" && "line-through")}>{row.id}</span>
-                    <span className="ml-auto" />
-                    <ItemState row={row} />
-                    {row.size && <SizeBadge size={row.size} />}
-                    <AssigneeAvatar row={row} />
+                    <span className={cn("font-medium whitespace-nowrap text-muted-foreground", status === "done" && "line-through")}>{row.id}</span>
+                    <span className="ml-auto flex items-center gap-1.5">
+                      <ItemState row={row} />
+                      {row.size && <SizeBadge size={row.size} />}
+                      <AssigneeAvatar row={row} />
+                    </span>
                   </div>
                 </article>
               ))}

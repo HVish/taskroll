@@ -456,7 +456,7 @@ function Comments({ row, actor, setRow, onChanged, onError }: PartProps & { acto
           <li key={list.length - i} className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3">
             <Avatar name={c.author ?? "?"} />
             <div>
-              <p className="mb-1 pt-1 text-sm">
+              <p className="mb-1 pt-2 text-sm">
                 <span className="font-medium">{c.author ?? "unknown"}</span> <span className="ml-1 text-xs text-muted-foreground">{c.date}</span>
               </p>
               <Markdown text={c.body} />

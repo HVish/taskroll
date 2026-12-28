@@ -194,8 +194,9 @@ func TestAssignOverHTTP(t *testing.T) {
 		t.Errorf("%+v", epic)
 	}
 
-	// Another name at the next sign-in, and it is the same person.
-	tm.signIn(robinSub, "alex", "")
+	// Another name at the next sign-in, and it is the same person. The full
+	// name comes before the user name.
+	tm.signIn(robinSub, "robin", "alex")
 	seen.WriteString(tm.get(kimSub, "/api/items/SHOP-2", &row))
 	if row.Assignee.Name != "alex" || row.Assignee.ID != "#1" {
 		t.Errorf("%+v", row.Assignee)
