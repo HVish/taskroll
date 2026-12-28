@@ -49,6 +49,9 @@ func TestKeyedRepository(t *testing.T) {
 	want(t, r.tr("edit", "SHOP-35", "--component", "web", "--epic", "SHOP-30"), "updated SHOP-35")
 	want(t, r.fails("edit", "SHOP-35", "--project", "API"), "unknown flag")
 	want(t, r.fails("project", "list"), "projects are on a server")
+	for _, args := range [][]string{{"edit", "SHOP-35", "--assignee", "me"}, {"add", "--epic", "SHOP-34", "--title", "x", "--assignee", "none"}, {"list", "--assignee", "me"}} {
+		want(t, r.fails(args...), "no accounts to assign a task to; that takes a server")
+	}
 	want(t, r.tr("upgrade"), "already format 2")
 	want(t, r.fails("upgrade", "--to", "1.2"), "does not change from format 2")
 	want(t, r.tr("version"), "2")
@@ -58,6 +61,8 @@ func TestKeyedRepository(t *testing.T) {
 	// A tracker of format 1 has none of this.
 	old := demoRepo(t)
 	want(t, old.fails("add", "--epic", "epic-0-checkout", "--series", "CO", "--title", "x", "--component", "api"), "unknown flag: --component")
+	want(t, old.fails("edit", "CO-001", "--assignee", "me"), "that takes a server")
+	want(t, old.fails("add", "--epic", "epic-0-checkout", "--series", "CO", "--title", "x", "--assignee", "me"), "that takes a server")
 	want(t, old.fails("upgrade", "--to", "2"), "import it into a server")
 }
 

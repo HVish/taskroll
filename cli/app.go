@@ -315,6 +315,37 @@ func addFieldFlags(cmd *cobra.Command, s taskroll.Settings, what string, markers
 	return ff
 }
 
+// fieldFlags is addFieldFlags with --assignee, which it reads by a function:
+// nil when it was not given. On a server the flag is the command's own. In a
+// repository it only says why it does nothing there, so a field of the
+// tracker's that has the name comes first.
+func (tr *tracker) fieldFlags(cmd *cobra.Command, s taskroll.Settings, what string, markers bool) (ff fieldFlags, assignee func() *string) {
+	if tr.served == nil {
+		ff = addFieldFlags(cmd, s, what, markers)
+	}
+	var who string
+	own := !taken(cmd, "assignee")
+	if own {
+		cmd.Flags().StringVar(&who, "assignee", "", "who it is for: a name, me, or none; on a server")
+	}
+	if tr.served != nil {
+		ff = addFieldFlags(cmd, s, what, markers)
+	}
+	return ff, func() *string {
+		if !own || !cmd.Flags().Changed("assignee") {
+			return nil
+		}
+		return &who
+	}
+}
+
+// noteAssignee has the log say who a task was given to, whatever was typed.
+func (tr *tracker) noteAssignee(asked *string, it taskroll.Item) {
+	if tr.served != nil && asked != nil && it.Assignee.ID != 0 {
+		tr.served.detail = append(tr.served.detail, "assignee="+it.Assignee.Name+it.Assignee.Handle())
+	}
+}
+
 func (tr *tracker) addCmd() *cobra.Command {
 	var t taskroll.NewTask
 	var depends, closes string
@@ -330,6 +361,7 @@ func (tr *tracker) addCmd() *cobra.Command {
 		Args:    cobra.NoArgs,
 	}
 	var ff fieldFlags
+	assignee := func() *string { return nil }
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 		p, err := tr.writable()
 		if err != nil {
@@ -357,10 +389,14 @@ func (tr *tracker) addCmd() *cobra.Command {
 				t.Labels = append(t.Labels, label)
 			}
 		}
+		if who := assignee(); who != nil {
+			t.Assignee = *who
+		}
 		it, err := p.AddTask(tr.actor(p.Dir), t)
 		if err != nil {
 			return err
 		}
+		tr.noteAssignee(assignee(), it)
 		o := out{cmd.OutOrStdout()}
 		o.printf("added to %s:\n  %s\n", t.Epic, p.Markdown().RenderLine(it))
 		regenerated(o, p)
@@ -387,7 +423,7 @@ func (tr *tracker) addCmd() *cobra.Command {
 		fl.StringVar(&t.Component, "component", "", "the part of the project it is about, e.g. api; default the repository's, '' for none")
 	}
 	tr.projectFlag(cmd, oneProjectHelp)
-	ff = addFieldFlags(cmd, tr.settings(), "", true)
+	ff, assignee = tr.fieldFlags(cmd, tr.settings(), "", true)
 	_ = cmd.MarkFlagRequired("epic")
 	_ = cmd.MarkFlagRequired("title")
 	return cmd

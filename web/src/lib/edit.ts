@@ -8,11 +8,13 @@ interface Values {
   intro: string; // an epic's description
   size: string;
   component: string;
+  assignee: string; // a person's handle
   labels: string[];
   depends: string[];
 }
 
 export function valueOf<K extends keyof Values>(row: Row, key: K): Values[K] {
+  if (key === "assignee") return (row.assignee?.id ?? "") as Values[K];
   const empty = key === "labels" || key === "depends" ? [] : "";
   return (row[key] ?? empty) as Values[K];
 }

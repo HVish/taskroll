@@ -20,15 +20,17 @@ type Access func(account, project string) bool
 // not exist. What such a project does to the others still counts: work that
 // waits for one of its items is blocked, and is not told by what.
 type View struct {
-	db  *DB
-	may func(key string) bool
+	db      *DB
+	account string
+	can     Access
+	may     func(key string) bool // what the account can
 	// Link is an item's permanent link.
 	Link func(id string) string
 }
 
 // For returns the view of an account under a rule.
 func (d *DB) For(account string, may Access) *View {
-	return &View{db: d, may: func(key string) bool { return may(account, key) }}
+	return &View{db: d, account: account, can: may, may: func(key string) bool { return may(account, key) }}
 }
 
 // NoProjectError is a project that does not exist, as far as the account may
@@ -226,6 +228,9 @@ func (v *View) Index(key string) (x *taskroll.Index, in []*taskroll.Project, err
 		}
 		links, hidden, err := s.links(from)
 		if err != nil {
+			return err
+		}
+		if err := s.introduce(files); err != nil {
 			return err
 		}
 		s.strip(files, hidden)
@@ -580,6 +585,9 @@ func (s *scope) writing(key string) (*writing, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := s.introduce(w.have.files); err != nil {
+		return nil, err
+	}
 	each(w.have.files, func(it *taskroll.Item) {
 		if len(s.hide) > 0 || w.hidden[it.ID] != nil {
 			raw := *it
@@ -598,6 +606,7 @@ func (s *scope) writing(key string) (*writing, error) {
 			}
 			return f.key, err
 		},
+		Person: func(choice string) (taskroll.Person, error) { return s.pick(choice, p) },
 	}
 	return w, nil
 }
@@ -677,6 +686,9 @@ func (r *records) Load() (files []*taskroll.File, links taskroll.Links, err erro
 		}
 		var hidden map[string]map[string]bool
 		if links, hidden, err = s.links([]project{r.p}); err != nil {
+			return err
+		}
+		if err := s.introduce(c.files); err != nil {
 			return err
 		}
 		s.strip(c.files, hidden)

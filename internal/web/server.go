@@ -95,6 +95,9 @@ type Projects interface {
 	Project(key string) (*taskroll.Project, error)
 	NewProject(key, name string) error
 	Rename(key, name string) error
+	// People are those who can be assigned a task of a project, or with no key
+	// of any, and which of them is asking.
+	People(key string) (all []taskroll.Person, me int, err error)
 	// Index reads one project, or with no key every one.
 	Index(key string) (*taskroll.Index, []*taskroll.Project, error)
 	// On runs fn on the project of an item, with the id the item has now.
@@ -122,6 +125,8 @@ var errOneProject = errors.New("this board shows one repository's tracker; proje
 func (t tracker) Project(string) (*taskroll.Project, error) { return t.open() }
 func (t tracker) NewProject(string, string) error           { return errOneProject }
 func (t tracker) Rename(string, string) error               { return errOneProject }
+
+func (t tracker) People(string) ([]taskroll.Person, int, error) { return nil, 0, nil }
 
 func (t tracker) Projects() ([]*taskroll.Project, error) {
 	p, err := t.open()
@@ -467,12 +472,25 @@ type Meta struct {
 	Types    []string      `json:"types"`
 	Labels   []string      `json:"labels"`
 	// Components are the ones in use; nil where tasks have none.
-	Components []string              `json:"components,omitempty"`
-	Epics      []EpicInfo            `json:"epics"`
-	Fields     []taskroll.FieldSpec  `json:"fields"`
-	Markers    []taskroll.MarkerSpec `json:"markers"`
-	Series     map[string][]string   `json:"series"` // epic id -> id prefixes its tasks use, most used first
+	Components []string `json:"components,omitempty"`
+	// People are those a task can be assigned to, and then the ones who only
+	// still have some; Me is the handle of who asks. Neither in a repository.
+	People  []Person              `json:"people,omitempty"`
+	Me      string                `json:"me,omitempty"`
+	Epics   []EpicInfo            `json:"epics"`
+	Fields  []taskroll.FieldSpec  `json:"fields"`
+	Markers []taskroll.MarkerSpec `json:"markers"`
+	Series  map[string][]string   `json:"series"` // epic id -> id prefixes its tasks use, most used first
 }
+
+// Person is who a task is for, as the board shows them.
+type Person struct {
+	ID   string `json:"id,omitempty"` // the handle they are chosen by; none in a repository
+	Name string `json:"name"`
+	Gone bool   `json:"gone,omitempty"` // has no access, and cannot be chosen
+}
+
+func personFor(p taskroll.Person) Person { return Person{p.Handle(), p.Label(), p.Gone} }
 
 // EpicInfo is a live epic and the key of its project.
 type EpicInfo struct {
@@ -567,6 +585,17 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		m.Projects = ProjectInfos(all)
+		people, me, err := s.of(r).People(key)
+		if err != nil {
+			failed(w, err)
+			return
+		}
+		m.Me = taskroll.Person{ID: me}.Handle()
+		for _, p := range append(people, x.Assigned()...) {
+			if i := slices.IndexFunc(m.People, func(have Person) bool { return have.ID == p.Handle() }); i < 0 {
+				m.People = append(m.People, personFor(p))
+			}
+		}
 	}
 	if key != "" || !s.hosted() {
 		p := in[0].Settings
@@ -710,6 +739,7 @@ func epicsOf(all Projects, project string) ([]Epic, error) {
 // Row is an item with the joins a reader of one record cannot compute.
 type Row struct {
 	taskroll.Item
+	Assignee   *Person  `json:"assignee,omitempty"` // in place of the item's name of them
 	Epic       string   `json:"epic"`
 	Project    string   `json:"project,omitempty"` // the key of its project
 	Former     []string `json:"former,omitempty"`  // the ids it had in other projects
@@ -734,6 +764,10 @@ func rowFor(in []*taskroll.Project, x *taskroll.Index, it taskroll.Item) Row {
 	r := Row{Item: it, Epic: x.EpicOf(it.ID), Ready: x.Ready(it), Dependents: x.Dependents(it.ID), Project: key, Former: x.Former(it.ID), URL: p.URL(x, it)}
 	if it.Open() {
 		r.BlockedBy, r.Conditions = ids, prose
+	}
+	if it.Assignee != (taskroll.Person{}) {
+		p := personFor(it.Assignee)
+		r.Assignee = &p
 	}
 	for _, ref := range slices.Concat(it.Depends, it.Closes) {
 		if id, ok := x.Ref(ref); ok {
@@ -803,7 +837,7 @@ func unprocessable(w http.ResponseWriter, err error) {
 }
 
 // items lists with the CLI's filters: type, status, epic, label, component,
-// size and text repeat or take commas; ready, blocked and all are flags.
+// assignee, size and text repeat or take commas; ready, blocked and all are flags.
 func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	x, in, err := s.of(r).Index(projectOf(r))
@@ -829,6 +863,22 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 	for _, st := range f.Statuses {
 		if !slices.Contains(taskroll.Statuses, st) {
 			fail(w, http.StatusBadRequest, fmt.Errorf("status %q is not one of %s", st, strings.Join(taskroll.Statuses, ", ")))
+			return
+		}
+	}
+	if asked := list("assignee"); len(asked) > 0 {
+		people, me, err := s.of(r).People(projectOf(r))
+		if err != nil {
+			failed(w, err)
+			return
+		}
+		if !s.hosted() {
+			err = taskroll.ErrNoAccounts
+		} else {
+			f.Assignees, err = x.PickAssignees(asked, people, me)
+		}
+		if err != nil {
+			fail(w, http.StatusBadRequest, err)
 			return
 		}
 	}
@@ -967,6 +1017,10 @@ func (s *Server) addTask(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		it, err = p.AddTask(who(r).actor, req.NewTask)
 	}
-	s.note(r, req.Project, err, "add", it.ID, "--epic="+req.Epic, "--title="+req.Title)
+	args := []string{"add", it.ID, "--epic=" + req.Epic, "--title=" + req.Title}
+	if req.Assignee != "" {
+		args = append(args, assigneeArg(req.Assignee, it))
+	}
+	s.note(r, req.Project, err, args...)
 	s.writeResult(w, r, it, err)
 }

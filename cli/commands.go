@@ -57,7 +57,7 @@ func fmtCmd() *cobra.Command {
 
 func (tr *tracker) listCmd() *cobra.Command {
 	var f taskroll.Filter
-	var fields []string
+	var fields, assignees []string
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "list",
@@ -87,6 +87,18 @@ func (tr *tracker) listCmd() *cobra.Command {
 						return fmt.Errorf("--field %q is not key=value", kv)
 					}
 					f.Fields[k] = v
+				}
+			}
+			if len(assignees) > 0 {
+				if tr.served == nil {
+					return taskroll.ErrNoAccounts
+				}
+				people, me, err := tr.served.view.People(tr.served.project)
+				if err != nil {
+					return err
+				}
+				if f.Assignees, err = x.PickAssignees(assignees, people, me); err != nil {
+					return err
 				}
 			}
 			for _, s := range f.Statuses {
@@ -128,6 +140,7 @@ func (tr *tracker) listCmd() *cobra.Command {
 	tr.projectFlag(cmd, oneProjectHelp+", or "+allProjects)
 	fl.StringSliceVar(&f.Labels, "label", nil, "label the item must carry, e.g. pilot")
 	fl.StringSliceVar(&f.Sizes, "size", nil, "S, M or L")
+	fl.StringSliceVar(&assignees, "assignee", nil, "who it is for: a name, me, or none; on a server")
 	fl.StringArrayVar(&fields, "field", nil, "custom field match, key=value (e.g. phase=2, track=B)")
 	fl.BoolVar(&f.Ready, "ready", false, "todo with every dependency done")
 	fl.BoolVar(&f.Blocked, "blocked", false, "open with an unmet dependency")
@@ -141,6 +154,7 @@ func (tr *tracker) listCmd() *cobra.Command {
 // listRow is an item plus the joins a reader of one record cannot compute.
 type listRow struct {
 	taskroll.Item
+	Assignee   string   `json:"assignee,omitempty"` // by the name that tells them apart
 	Epic       string   `json:"epic"`
 	Ready      bool     `json:"ready"`
 	BlockedBy  []string `json:"blocked_by,omitempty"`
@@ -152,7 +166,7 @@ type listRow struct {
 
 func rowFor(p *taskroll.Project, x *taskroll.Index, it taskroll.Item) listRow {
 	ids, prose := x.Blockers(it)
-	r := listRow{Item: it, Epic: x.EpicOf(it.ID), Ready: x.Ready(it), Dependents: x.Dependents(it.ID), Former: x.Former(it.ID), URL: p.URL(x, it)}
+	r := listRow{Item: it, Assignee: it.Assignee.Label(), Epic: x.EpicOf(it.ID), Ready: x.Ready(it), Dependents: x.Dependents(it.ID), Former: x.Former(it.ID), URL: p.URL(x, it)}
 	if it.Open() {
 		r.BlockedBy, r.Conditions = ids, prose
 	}
@@ -198,6 +212,10 @@ func (tr *tracker) showCmd() *cobra.Command {
 			kv("type", it.Type)
 			kv("status", it.Status)
 			kv("done", it.Done)
+			if it.Assignee.Gone {
+				r.Assignee += " (no access)"
+			}
+			kv("assignee", r.Assignee)
 			kv("component", it.Component)
 			kv("size", strings.TrimSpace(it.Size+it.SizeNote))
 			if it.Blocker {
@@ -291,6 +309,7 @@ func (tr *tracker) editCmd() *cobra.Command {
 		setFields                              []string
 		ff                                     fieldFlags
 	)
+	assignee := func() *string { return nil }
 	cmd := &cobra.Command{
 		Use:   "edit <id>",
 		Short: "Change an item's fields",
@@ -327,6 +346,7 @@ func (tr *tracker) editCmd() *cobra.Command {
 			if tr.keyed() && ch("component") {
 				e.Component = &component
 			}
+			e.Assignee = assignee()
 			moves := tr.served != nil && ch("project")
 			if ch("no-blocker") {
 				blocker = false
@@ -361,6 +381,7 @@ func (tr *tracker) editCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				tr.noteAssignee(e.Assignee, it)
 				if !strings.EqualFold(it.ID, id) {
 					o.printf("%s is now %s, and is found by both\n", id, it.ID)
 				} else {
@@ -403,7 +424,7 @@ func (tr *tracker) editCmd() *cobra.Command {
 	fl.StringSliceVar(&rmCloses, "remove-closes", nil, "")
 	fl.StringArrayVar(&addNotes, "add-note", nil, "a short note shown on the task line")
 	fl.StringArrayVar(&rmNotes, "remove-note", nil, "")
-	ff = addFieldFlags(cmd, tr.editSettings(), "; empty clears it", false)
+	ff, assignee = tr.fieldFlags(cmd, tr.editSettings(), "; empty clears it", false)
 	return cmd
 }
 

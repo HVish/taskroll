@@ -17,7 +17,7 @@ export type OnRow = (row: Row, saved: boolean) => void;
 
 // Refused says why a choice was not saved, and offers it again over the
 // newer value the field now shows.
-function Refused({ error, mine, onRetry, onClear }: { error: string; mine: string | null; onRetry: () => void; onClear: () => void }) {
+export function Refused({ error, mine, onRetry, onClear }: { error: string; mine: string | null; onRetry: () => void; onClear: () => void }) {
   if (!error) return null;
   return (
     <div role="alert" className="mt-1 grid gap-1.5 text-xs text-destructive">

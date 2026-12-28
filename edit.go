@@ -18,6 +18,7 @@ type Edit struct {
 	Intro       *string // an epic's text, its legend included
 	Blocker     *bool
 	Component   *string           // empty clears it; format 2
+	Assignee    *string           // as PickPerson takes it; on a server
 	Fields      map[string]string // an empty value removes the field
 	Labels      ListEdit
 	Depends     ListEdit
@@ -115,7 +116,7 @@ func (e Edit) taskOnly() string {
 		given bool
 	}{
 		{"size", e.Size != nil}, {"size note", e.SizeNote != nil}, {"description", e.Description != nil}, {"blocker mark", e.Blocker != nil},
-		{"component", e.Component != nil}, {"fields", len(e.Fields) > 0}, {"labels", list(e.Labels)}, {"dependencies", list(e.Depends)},
+		{"component", e.Component != nil}, {"assignee", e.Assignee != nil}, {"fields", len(e.Fields) > 0}, {"labels", list(e.Labels)}, {"dependencies", list(e.Depends)},
 		{"closes list", list(e.Closes)}, {"notes", list(e.Notes)},
 	} {
 		if f.given {
@@ -158,6 +159,12 @@ func (p *Project) apply(w *Writing, e Edit, it *Item) error {
 	}
 	if e.Component != nil {
 		it.Component = *e.Component
+	}
+	if e.Assignee != nil {
+		var err error
+		if it.Assignee, err = w.assignee(*e.Assignee); err != nil {
+			return err
+		}
 	}
 	if err := p.checkTyped(e.typed()...); err != nil {
 		return err

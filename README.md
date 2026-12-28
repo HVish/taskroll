@@ -200,7 +200,7 @@ The key and the format stay as they are. Settings that a record would no longer 
 
 **Back up the data directory as a whole.** It holds the tasks (`taskroll.db`), the tokens' hashes (`server/tokens.json`) and the log of every change (`server/audit.jsonl`). A plain copy of a database can catch it in the middle of a write, so copy that file with `sqlite3 taskroll.db ".backup copy.db"`, which is safe while the server runs. Run it where the server runs: a container and its host may not see each other's locks.
 
-**Copy the database before an upgrade.** A new release brings `taskroll.db` up to date when it first opens it, with any command, and an earlier release refuses it from then on. To go back, stop the server, put the copy in its place (without a `taskroll.db-journal` beside it), and run the earlier release; what was written since the copy is lost.
+**Copy the database before an upgrade.** A new release brings `taskroll.db` up to date when it first opens it, with any command, and an earlier release refuses it from then on. Everybody has to sign in again after a restart, as always. To go back, stop the server, put the copy in its place (without a `taskroll.db-journal` beside it), and run the earlier release; what was written since the copy is lost.
 
 ### Projects
 
@@ -243,6 +243,22 @@ On the board, drag the handle at the left of an epic in the Epics view, or of a 
 - **A move names its neighbours**, not a position, so two people can sort at once. If a neighbour was deleted or moved meanwhile, nothing changes and the command says why.
 - **An export and an import keep the order.** Tasks are in the order of their lines. An epic's record has an `order` once the epics have been sorted.
 - **In a repository** `reorder` moves the task's line. Epics go by their number there; only a tracker of [format 2](#compatibility) can sort them. If two branches sort one epic differently, the merge keeps our order and stops for a person.
+
+### Assignees
+
+```sh
+taskroll add --epic SHOP-1 --title 'Refunds' --assignee me
+taskroll edit SHOP-2 --assignee robin            # or none
+taskroll list --assignee me                      # or a name, or none
+```
+
+A task is for one person or for nobody, and starts with nobody. An epic has no assignee. On the board, set it in the details of a task or when creating one. Cards, lists and an epic's child items show it, and "Only mine" and "Assignee" among the filters go by it.
+
+- **Those to choose from** are the accounts on the server's list that have signed in on the board at least once. `me` is whoever the token belongs to. A name that nobody has, or that several have, is refused with the choices listed.
+- **A person is an account, not a name.** The name shown is the one from their last sign-in, and their tasks follow when it changes. Where two have the same one, a number tells them apart: `robin#3`, which is also how to choose. The number is the server's own. The provider's id stays on the server: the board, the commands and exports never show it. An e-mail address is never shown or stored as a name: an account that has no other goes by `account 3`.
+- **An account taken off the list** keeps its tasks, marked "no access", and gets no new ones. Give them to somebody else with `--assignee`.
+- **An export has the name.** An import gives a task to the account that has exactly that name, if there is just one, and prints whom it gave how many. Any other name stays on its tasks, marked "no access", and is no account's, also when somebody of that name signs in later.
+- **In a repository** there are no accounts, so `--assignee` is refused. Names that came with an export are kept and shown.
 
 ### Deleting
 
@@ -315,7 +331,7 @@ Install taskroll once per machine and upgrade it whenever you like: a newer rele
 - **A minor only adds optional settings** that change no generated file and whose absence keeps the old behaviour. A file that uses one declares that minor, and taskroll refuses the setting under an older one.
 - **Newer releases keep older output.** A release renders every major it supports exactly as that major always rendered, so after an upgrade `taskroll index --check` still passes and the next write changes only what it was asked to. A frozen fixture per major (`testdata/format-N/`) holds every release to this.
 - **Moving to a newer format is a deliberate step**: `taskroll upgrade` changes the format in `taskroll.json` and nothing else, lists the settings the new format adds instead of writing them, and says which releases can read the result. Commit that one line on its own once everyone runs such a release. Upgrading taskroll never moves a tracker by itself, and `upgrade` is the only command that writes `taskroll.json`; a test runs every writing command against a newer-minor file to hold them to it.
-- **Format 2 is for ids of the form `KEY-N`**, with record schema 2: the ids a server gives, epics included, the project's `key` in `taskroll.json`, and `component` on tasks. An export writes it. `init` still starts format 1, which is not being retired, and `upgrade` does not lead from 1 to 2, because every id would change: import the tracker into a server and export it.
+- **Format 2 is for ids of the form `KEY-N`**, with record schema 2: the ids a server gives, epics included, the project's `key` in `taskroll.json`, and `component` and `assignee` on tasks. An export writes it. `init` still starts format 1, which is not being retired, and `upgrade` does not lead from 1 to 2, because every id would change: import the tracker into a server and export it.
 - **Older releases degrade or stop cleanly.** A binary that meets a newer minor of its major reads the tracker, ignores the settings it does not know and warns once a run, so a teammate who has not upgraded loses only the new feature. One that meets a newer major or record schema stops before touching anything. Both print the command that upgrades it. Releases before minors existed (v0.1.0 and v0.1.1) read only a whole-number format, so upgrade every machine before a tracker declares a minor.
 
 ## License

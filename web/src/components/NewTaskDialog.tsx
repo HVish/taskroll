@@ -10,6 +10,7 @@ import { api, type Meta, type Row } from "@/lib/api";
 import { EpicIcon } from "@/lib/epics";
 import { useProjectMeta } from "@/lib/meta";
 import { cn } from "@/lib/utils";
+import { AssigneePicker, PersonName, choosable } from "./Assignee";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { EpicDialog, ProjectSelect, keepIf } from "./ProjectDialogs";
 
@@ -41,6 +42,7 @@ export function NewTaskDialog({ open, meta: page, version, defaultProject, defau
   const [description, setDescription] = useState("");
   const [size, setSize] = useState(NONE);
   const [component, setComponent] = useState("");
+  const [assignee, setAssignee] = useState("");
   const [depends, setDepends] = useState("");
   const [fields, setFields] = useState<Record<string, string>>({});
   const [markers, setMarkers] = useState<string[]>([]);
@@ -61,6 +63,7 @@ export function NewTaskDialog({ open, meta: page, version, defaultProject, defau
     if (own && (!page.hosted || own.project === defaultProject)) pickEpic(epics.some((e) => e.id === defaultEpic) || !page.hosted ? defaultEpic || epics[0]?.id || "" : (epics[0]?.id ?? ""));
     else setEpic(""); // chosen once the project has loaded
     setComponent("");
+    setAssignee("");
     setTitle(defaultTitle);
     setDescription("");
     setSize(NONE);
@@ -81,6 +84,11 @@ export function NewTaskDialog({ open, meta: page, version, defaultProject, defau
     setMarkers([]);
   }, [open, own]);
 
+  // A project can be closed to the one chosen in another.
+  useEffect(() => {
+    if (own && assignee && !choosable(own).some((p) => p.id === assignee)) setAssignee("");
+  }, [own]);
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -91,6 +99,7 @@ export function NewTaskDialog({ open, meta: page, version, defaultProject, defau
         epic,
         series: keyed ? undefined : series.trim(),
         component: component.trim() || undefined,
+        assignee: assignee || undefined,
         title: title.trim(),
         description: description.trim() || undefined,
         size: size === NONE ? undefined : size,
@@ -184,7 +193,7 @@ export function NewTaskDialog({ open, meta: page, version, defaultProject, defau
                   {/* The key empties it, and takes it back to writing, each time it opens. */}
                   <MarkdownEditor key={String(open)} label="Description (markdown)" rows={6} dirty={description.trim() !== ""} value={description} onChange={setDescription} />
                 </div>
-                <div className="grid gap-3 sm:grid-cols-[8rem_minmax(0,1fr)]">
+                <div className={cn("grid gap-3", meta.hosted ? "sm:grid-cols-[7rem_12rem_minmax(0,1fr)]" : "sm:grid-cols-[8rem_minmax(0,1fr)]")}>
                   <div className="flex min-w-0 flex-col gap-1.5">
                     <Label htmlFor="t-size">Size</Label>
                     <Select value={size} onValueChange={setSize}>
@@ -201,6 +210,16 @@ export function NewTaskDialog({ open, meta: page, version, defaultProject, defau
                       </SelectContent>
                     </Select>
                   </div>
+                  {meta.hosted && (
+                    <div className="flex min-w-0 flex-col gap-1.5">
+                      <Label htmlFor="t-assignee">Assignee</Label>
+                      <AssigneePicker meta={meta} value={assignee} onPick={setAssignee}>
+                        <Button id="t-assignee" type="button" variant="outline" className="justify-start font-normal">
+                          <PersonName person={choosable(meta).find((p) => p.id === assignee)} />
+                        </Button>
+                      </AssigneePicker>
+                    </div>
+                  )}
                   <div className="flex min-w-0 flex-col gap-1.5">
                     <Label htmlFor="t-depends">Depends on</Label>
                     <Input id="t-depends" autoComplete="off" placeholder={keyed ? `${meta.project ?? "SHOP"}-7, a human decision` : "PAY-001, a human decision"} value={depends} onChange={(e) => setDepends(e.target.value)} />

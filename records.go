@@ -31,6 +31,16 @@ type Writing struct {
 	// Find returns the id the item called id goes by now, in any project, or
 	// why it cannot be named. Nil where only Files can be asked.
 	Find func(id string) (string, error)
+	// Person returns the one a choice means, as PickPerson does, of those who
+	// can have a task here. Nil where there are no accounts.
+	Person func(choice string) (Person, error)
+}
+
+func (w *Writing) assignee(choice string) (Person, error) {
+	if w.Person == nil {
+		return Person{}, ErrNoAccounts
+	}
+	return w.Person(choice)
 }
 
 // Links are what connects a project's items to those that are not in its

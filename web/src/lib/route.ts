@@ -16,12 +16,12 @@ export interface Route {
   filters: Filters;
 }
 
-export const NO_FILTERS: Filters = { status: "", epic: "", type: "", label: "", component: "", size: "", text: "", ready: false, blocked: false, all: false };
+export const NO_FILTERS: Filters = { status: "", epic: "", type: "", label: "", component: "", assignee: "", size: "", text: "", ready: false, blocked: false, all: false };
 
 const VIEW_PATHS = { board: "/", list: "/list", epics: "/epics", trash: "/trash" } as const;
 const PROJECT = /^\/projects\/([^/]+)(\/list|\/epics|\/trash)?\/?$/;
 const ITEM = /^\/items\/([^/]+)\/?$/;
-const TEXT_FILTERS = ["status", "epic", "type", "label", "component", "size", "text"] as const;
+const TEXT_FILTERS = ["status", "epic", "type", "label", "component", "assignee", "size", "text"] as const;
 const FLAG_FILTERS = ["ready", "blocked", "all"] as const;
 
 export const APPROVE_PATH = "/approve";

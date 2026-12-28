@@ -29,6 +29,7 @@ func said(body string) taskroll.Comment {
 }
 
 func TestKeysInAnyCase(t *testing.T) {
+	t.Parallel()
 	d, v := two(t)
 	if err := v.NewProject(" payments", "Payments"); err != nil {
 		t.Fatal(err)
@@ -62,6 +63,7 @@ func TestKeysInAnyCase(t *testing.T) {
 }
 
 func TestSettingsAreReplaced(t *testing.T) {
+	t.Parallel()
 	d, v := two(t)
 	p := mustProject(t, d, "SHOP")
 	size := "L"
@@ -140,6 +142,7 @@ func TestSettingsAreReplaced(t *testing.T) {
 
 // The entries of a collection need the collection.
 func TestSettingsKeepCollections(t *testing.T) {
+	t.Parallel()
 	d, p, _ := imported(t)
 	raw, err := d.Settings("SHOP")
 	if err != nil {
@@ -163,6 +166,7 @@ func TestSettingsKeepCollections(t *testing.T) {
 
 // All projects are exported as of one moment, whatever moves meanwhile.
 func TestExportAll(t *testing.T) {
+	t.Parallel()
 	d, v := two(t)
 	stop, done := make(chan bool), make(chan bool)
 	go func() {
@@ -214,6 +218,7 @@ func TestExportAll(t *testing.T) {
 }
 
 func TestImportRenumbersFields(t *testing.T) {
+	t.Parallel()
 	src := archivedDemo(t)
 	p, err := taskroll.OpenProject(src)
 	if err != nil {
@@ -264,6 +269,7 @@ func TestImportRenumbersFields(t *testing.T) {
 
 // What a comment says of a former id counts only where that can be true.
 func TestImportFormerIDs(t *testing.T) {
+	t.Parallel()
 	d, _ := two(t)
 	api, shop := export(t, d, "API"), export(t, d, "SHOP")
 	forge := func(body string) string {
@@ -299,6 +305,7 @@ func TestImportFormerIDs(t *testing.T) {
 }
 
 func TestImportRefusesNumbersNobodyCounted(t *testing.T) {
+	t.Parallel()
 	d, _ := two(t)
 	shop := export(t, d, "SHOP")
 	rewrite(t, shop, "SHOP-1", func(f *taskroll.File) {
@@ -332,6 +339,7 @@ func TestImportRefusesNumbersNobodyCounted(t *testing.T) {
 }
 
 func TestImportTakesOnlyPlainFiles(t *testing.T) {
+	t.Parallel()
 	d, _ := two(t)
 	secret := filepath.Join(t.TempDir(), "secret.txt")
 	if err := os.WriteFile(secret, []byte("root:secret-line:0\n"), 0o600); err != nil {
@@ -364,6 +372,7 @@ func TestImportTakesOnlyPlainFiles(t *testing.T) {
 // A change that loses an item, rather than archiving or moving it, is a bug
 // somewhere, and is not saved.
 func TestSaveLosesNoItem(t *testing.T) {
+	t.Parallel()
 	d, v := two(t)
 	p := mustProject(t, d, "SHOP")
 	for name, c := range map[string]func(f *taskroll.File) taskroll.Change{

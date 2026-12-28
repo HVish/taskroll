@@ -3,6 +3,7 @@ import type { Project, Row } from "@/lib/api";
 import { openFrom } from "@/lib/route";
 import { cn } from "@/lib/utils";
 import { EpicTag } from "@/lib/epics";
+import { AssigneeAvatar } from "./Assignee";
 import { ItemState, LabelTags, SizeBadge } from "./ItemBadges";
 import { ProjectTag } from "./ProjectHeader";
 import { StatusLozenge, TypeIcon } from "./StatusIcon";
@@ -10,7 +11,8 @@ import { StatusLozenge, TypeIcon } from "./StatusIcon";
 // On a phone the table is the type, key, title and status; the rest is one
 // tap away.
 export function ItemTable({ rows, projects, onOpen }: { rows: Row[]; projects?: Project[]; onOpen: (id: string) => void }) {
-  const labels = projects ? "2xl:table-cell" : "lg:table-cell"; // the project takes their room
+  const people = rows.some((r) => r.assignee);
+  const labels = projects || people ? "2xl:table-cell" : "lg:table-cell"; // the others take their room
   return (
     <div className="min-h-0 flex-1 overflow-auto rounded-2xl border bg-card">
       <Table>
@@ -23,6 +25,7 @@ export function ItemTable({ rows, projects, onOpen }: { rows: Row[]; projects?: 
             {projects && <TableHead className="hidden w-36 md:table-cell">Project</TableHead>}
             <TableHead className={cn("hidden md:table-cell", projects ? "w-40" : "w-52")}>Epic</TableHead>
             <TableHead className="hidden w-12 md:table-cell">Size</TableHead>
+            {people && <TableHead className="hidden w-20 md:table-cell">Assignee</TableHead>}
             <TableHead className={cn("hidden w-48", labels)}>Labels</TableHead>
             <TableHead className="hidden w-24 pr-4 md:table-cell">
               <span className="sr-only">Can it start</span>
@@ -62,6 +65,11 @@ export function ItemTable({ rows, projects, onOpen }: { rows: Row[]; projects?: 
               )}
               <TableCell className={cn("hidden md:table-cell", projects ? "max-w-40" : "max-w-52")}>{row.epic && <EpicTag id={row.epic} onOpen={onOpen} />}</TableCell>
               <TableCell className="hidden md:table-cell">{row.size && <SizeBadge size={row.size} />}</TableCell>
+              {people && (
+                <TableCell className="hidden md:table-cell">
+                  <AssigneeAvatar row={row} />
+                </TableCell>
+              )}
               <TableCell className={cn("hidden", labels)}>
                 <span className="flex max-w-48 items-center gap-1 overflow-hidden">
                   <LabelTags row={row} />

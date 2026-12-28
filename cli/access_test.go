@@ -130,7 +130,7 @@ func TestDeniedProjectOverHTTP(t *testing.T) {
 	}
 	for _, path := range []string{
 		"/", "/projects/all", "/projects/SHOP", "/projects/SHOP/list", "/api/projects", "/api/meta", "/api/meta?project=SHOP", "/api/items?all=1", "/api/items?all=1&project=SHOP",
-		"/api/items?text=conceal&all=1", "/api/items?blocked=1", "/api/epics", "/api/epics?project=SHOP", "/api/trash", "/api/trash?project=SHOP", "/api/projects/SHOP/holds",
+		"/api/items?text=conceal&all=1", "/api/items?assignee=me&all=1", "/api/items?blocked=1", "/api/epics", "/api/epics?project=SHOP", "/api/trash", "/api/trash?project=SHOP", "/api/projects/SHOP/holds",
 		"/api/items/SHOP-1", "/api/items/SHOP-2", "/api/items/SHOP-3",
 	} {
 		status, body := call(t, browser, http.MethodGet, at+path, "", nil)
@@ -155,7 +155,8 @@ func TestDeniedProjectOverHTTP(t *testing.T) {
 		{"POST", "/api/items/%s-2/delete", `{}`}, {"POST", "/api/items/%s-1/delete", `{"tasks":2}`}, {"POST", "/api/items/%s-4/delete", `{}`},
 		{"POST", "/api/items/%s-2/restore", `{}`}, {"POST", "/api/items/%s-5/restore", `{}`}, {"GET", "/api/items/%s-5", ""}, {"GET", "/api/trash?project=%s", ""},
 		{"POST", "/api/epics", `{"project":"%s","title":"x"}`}, {"POST", "/api/items/%s-1/edit", `{"intro":{"from":"","to":"x"}}`},
-		{"POST", "/api/tasks", `{"project":"%s","epic":"%[1]s-1","title":"x"}`},
+		{"POST", "/api/tasks", `{"project":"%s","epic":"%[1]s-1","title":"x"}`}, {"GET", "/api/items?assignee=me&project=%s", ""},
+		{"POST", "/api/tasks", `{"project":"%s","epic":"%[1]s-1","title":"x","assignee":"nobody"}`}, {"POST", "/api/items/%s-2/edit", `{"assignee":{"from":"","to":"#1"}}`},
 		{"POST", "/api/tasks", `{"project":"SHOP","epic":"%s-1","title":"x"}`},
 		{"POST", "/api/tasks", `{"project":"SHOP","epic":"SHOP-1","title":"x","depends":["%s-2"]}`},
 		{"POST", "/api/items/SHOP-3/edit", `{"project":{"from":"SHOP","to":"%s"},"epic":{"from":"SHOP-1","to":"%[1]s-1"}}`},
@@ -198,7 +199,7 @@ func TestDeniedProjectOverHTTP(t *testing.T) {
 		clean(strings.Join(args, " "), body)
 	}
 	for _, args := range [][]string{
-		{"list", "--project", "?"}, {"add", "--project", "?", "--epic", "?-1", "--title", "x"}, {"epic", "new", "--project", "?", "--title", "x"},
+		{"list", "--project", "?"}, {"list", "--project", "?", "--assignee", "x"}, {"edit", "?-2", "--assignee", "x"}, {"add", "--project", "?", "--epic", "?-1", "--title", "x"}, {"epic", "new", "--project", "?", "--title", "x"},
 		{"show", "?-2"}, {"done", "?-2"}, {"edit", "?-2", "--title", "x"}, {"comment", "?-2", "--body", "x"}, {"reorder", "?-2", "--first"}, {"reorder", "SHOP-2", "--before", "?-2"}, {"reorder", "SHOP-1", "--after", "?-1"}, {"list", "--depends-on", "?-2"},
 		{"edit", "SHOP-3", "--project", "?", "--epic", "?-1"}, {"edit", "SHOP-3", "--add-depends", "?-2"}, {"edit", "SHOP-2", "--remove-depends", "?-2"}, {"project", "rename", "?", "--name", "x"},
 		{"delete", "?-2"}, {"delete", "?-1", "--with-tasks"}, {"restore", "?-5"}, {"show", "?-5"}, {"trash", "--project", "?"}, {"delete", "?"}, {"project", "delete", "?"},

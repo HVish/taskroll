@@ -10,6 +10,14 @@ export interface Comment {
   body: string;
 }
 
+// Person is who a task can be for. The id is the server's handle for them;
+// there is none in a repository, which has names only.
+export interface Person {
+  id?: string;
+  name: string;
+  gone?: boolean; // has no access, and gets no more tasks
+}
+
 export interface Row {
   id: string;
   type: string;
@@ -31,6 +39,7 @@ export interface Row {
   description?: string;
   comments?: Comment[];
   component?: string; // the part of its project a task is about
+  assignee?: Person;
   epic: string;
   project?: string; // the key of its project
   former?: string[]; // the ids it had in other projects
@@ -101,6 +110,8 @@ export interface Meta {
   types: string[] | null;
   labels: string[] | null;
   components?: string[]; // the ones in use
+  people?: Person[]; // on a hosted server, where tasks are assigned to them
+  me?: string; // the handle of who is signed in
   epics: EpicSummary[] | null;
   fields: { key: string; label: string; pattern?: string }[] | null;
   markers: { label: string; marker: string }[] | null;
@@ -122,6 +133,7 @@ export interface NewTask {
   description?: string;
   size?: string;
   component?: string;
+  assignee?: string; // a handle
   depends?: string[];
   fields?: Record<string, string>;
   labels?: string[];
@@ -135,6 +147,7 @@ export interface Filters {
   type: string;
   label: string;
   component: string;
+  assignee: string; // a handle, "me" or "none"
   size: string;
   text: string;
   ready: boolean;
@@ -157,6 +170,7 @@ export interface Edit {
   intro?: Change<string>; // an epic's
   size?: Change<string>;
   component?: Change<string>;
+  assignee?: Change<string>; // handles, "" for nobody
   labels?: Change<string[]>;
   depends?: Change<string[]>;
 }
@@ -218,7 +232,7 @@ export const api = {
   meta: (project: string) => call<Meta>("/meta?" + of(project)),
   items: (project: string, f: Filters) => {
     const q = new URLSearchParams(of(project));
-    for (const k of ["status", "epic", "type", "label", "component", "size"] as const) if (f[k]) q.set(k, f[k]);
+    for (const k of ["status", "epic", "type", "label", "component", "assignee", "size"] as const) if (f[k]) q.set(k, f[k]);
     if (f.text.trim()) q.set("text", f.text.trim());
     if (f.ready) q.set("ready", "1");
     if (f.blocked) q.set("blocked", "1");

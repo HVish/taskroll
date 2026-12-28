@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -26,6 +27,7 @@ type editRequest struct {
 	Intro       *change[string]   `json:"intro,omitempty"` // an epic's text
 	Size        *change[string]   `json:"size,omitempty"`
 	Component   *change[string]   `json:"component,omitempty"`
+	Assignee    *change[string]   `json:"assignee,omitempty"` // by their handles
 	Labels      *change[[]string] `json:"labels,omitempty"`
 	Depends     *change[[]string] `json:"depends,omitempty"`
 }
@@ -76,6 +78,9 @@ func (q editRequest) edit() (e taskroll.Edit, args []string) {
 	text("intro", q.Intro, &e.Intro)
 	text("size", q.Size, &e.Size)
 	text("component", q.Component, &e.Component)
+	if q.Assignee != nil {
+		e.Assignee = &q.Assignee.To // the log says who that is; see edit
+	}
 	list("label", q.Labels, &e.Labels)
 	list("depends", q.Depends, &e.Depends)
 	e.If = q.fresh
@@ -99,6 +104,7 @@ func (q editRequest) fresh(it taskroll.Item, epic string) error {
 		{"description", q.Intro != nil && q.Intro.From != it.Intro},
 		{"size", q.Size != nil && q.Size.From != it.Size},
 		{"component", q.Component != nil && q.Component.From != it.Component},
+		{"assignee", q.Assignee != nil && q.Assignee.From != it.Assignee.Handle()},
 		{"labels", q.Labels != nil && !slices.Equal(q.Labels.From, it.Labels)},
 		{"dependencies", q.Depends != nil && !slices.Equal(q.Depends.From, it.Depends)},
 	} {
@@ -107,6 +113,15 @@ func (q editRequest) fresh(it taskroll.Item, epic string) error {
 		}
 	}
 	return nil
+}
+
+// assigneeArg says in the log who a task was given to: by name and number, or
+// when that was refused, by what was asked for.
+func assigneeArg(asked string, it taskroll.Item) string {
+	if p := it.Assignee; p.ID != 0 {
+		return "--assignee=" + p.Name + p.Handle()
+	}
+	return "--assignee=" + cmp.Or(asked, "none")
 }
 
 func (s *Server) edit(w http.ResponseWriter, r *http.Request) {
@@ -128,10 +143,19 @@ func (s *Server) edit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e, args := req.edit()
-	s.change(w, r, func(p *taskroll.Project, id string) (taskroll.Item, error) {
+	args = append([]string{"edit", r.PathValue("id")}, args...)
+	if req.Assignee != nil {
+		args = append(args, assigneeArg(req.Assignee.To, taskroll.Item{}))
+	}
+	s.change(w, r, func(p *taskroll.Project, id string) (it taskroll.Item, err error) {
 		if req.Project != nil {
-			return s.of(r).Move(who(r).actor, id, req.Project.To, e)
+			it, err = s.of(r).Move(who(r).actor, id, req.Project.To, e)
+		} else {
+			it, err = p.Edit(who(r).actor, id, e)
 		}
-		return p.Edit(who(r).actor, id, e)
-	}, append([]string{"edit", r.PathValue("id")}, args...)...)
+		if err == nil && req.Assignee != nil {
+			args[len(args)-1] = assigneeArg(req.Assignee.To, it)
+		}
+		return it, err
+	}, args...)
 }

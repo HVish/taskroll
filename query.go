@@ -219,13 +219,15 @@ type Filter struct {
 	Labels   []string // the item must carry every one
 	// Components match a task's component.
 	Components []string
-	Sizes      []string
-	Fields     map[string]string
-	Ready      bool
-	Blocked    bool
-	DependsOn  string
-	Text       string // case-insensitive substring of id, title, notes or description
-	All        bool   // include done and dropped; otherwise open items only
+	// Assignees match who a task is for, by number; 0 is a task of nobody.
+	Assignees []int
+	Sizes     []string
+	Fields    map[string]string
+	Ready     bool
+	Blocked   bool
+	DependsOn string
+	Text      string // case-insensitive substring of id, title, notes or description
+	All       bool   // include done and dropped; otherwise open items only
 }
 
 // List returns the matching items in file order.
@@ -268,6 +270,9 @@ func (x *Index) match(it Item, epic string, f Filter) bool {
 		}
 	}
 	if len(f.Components) > 0 && !slices.Contains(f.Components, it.Component) {
+		return false
+	}
+	if len(f.Assignees) > 0 && (it.Type != TypeTask && it.Type != TypeBug || !slices.Contains(f.Assignees, it.Assignee.ID)) {
 		return false
 	}
 	for k, v := range f.Fields {

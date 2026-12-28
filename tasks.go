@@ -26,6 +26,8 @@ type NewTask struct {
 	Blocker bool              `json:"blocker,omitempty"`
 	// Component is the part of the project it is about; format 2.
 	Component string `json:"component,omitempty"`
+	// Assignee is who it is for, as PickPerson takes it; on a server.
+	Assignee string `json:"assignee,omitempty"`
 
 	Description string `json:"description,omitempty"` // markdown
 }
@@ -147,6 +149,8 @@ func (p *Project) AddTask(actor string, t NewTask) (Item, error) {
 		return Item{}, fmt.Errorf("give either an id or a series to allocate from")
 	case !p.keyed() && t.Component != "":
 		return Item{}, errNoComponents
+	case !p.keyed() && t.Assignee != "":
+		return Item{}, ErrNoAccounts
 	}
 
 	var it Item
@@ -160,6 +164,11 @@ func (p *Project) AddTask(actor string, t NewTask) (Item, error) {
 		if p.keyed() {
 			for _, l := range []*[]string{&t.Depends, &t.Closes} {
 				if *l, err = w.refs(*l, false); err != nil {
+					return nil, err
+				}
+			}
+			if t.Assignee != "" {
+				if it.Assignee, err = w.assignee(t.Assignee); err != nil {
 					return nil, err
 				}
 			}
@@ -200,7 +209,9 @@ func (p *Project) AddTask(actor string, t NewTask) (Item, error) {
 }
 
 func (p *Project) appendTask(s *Store, f *File, t NewTask, it *Item) ([]*File, error) {
+	who := it.Assignee
 	*it = p.taskItem(t)
+	it.Assignee = who
 	s.Created(it)
 	if err := it.Validate(); err != nil {
 		return nil, err

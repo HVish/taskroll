@@ -84,7 +84,10 @@ type Item struct {
 	// Component is the part of the project a task is about, such as the
 	// repository it is done in. Record schema 2.
 	Component string `json:"component,omitempty"`
-	Done      string `json:"done,omitempty"` // YYYY-MM-DD the work shipped (the PR merge date)
+	// Assignee is who the task is for; nobody when it is zero. A server fills
+	// it in from its accounts. Record schema 2.
+	Assignee Person `json:"assignee,omitzero"`
+	Done     string `json:"done,omitempty"` // YYYY-MM-DD the work shipped (the PR merge date)
 
 	// Audit trail. Done is the date the work shipped and may be backdated to
 	// a merge; ClosedAt is when the record was closed. Velocity reads the
@@ -155,7 +158,7 @@ func (it Item) Validate() error { return it.validate(0) }
 // record says its own; for another, 0 is either.
 func (it Item) validate(schema int) error {
 	fail := func(format string, a ...any) error {
-		return fmt.Errorf("%s: %s", it.ID, fmt.Sprintf(format, a...))
+		return fmt.Errorf("%s: %w", it.ID, fmt.Errorf(format, a...))
 	}
 	if !slices.Contains(Types, it.Type) {
 		return fail("type %q is not one of %s", it.Type, strings.Join(Types, ", "))
@@ -176,6 +179,16 @@ func (it Item) validate(schema int) error {
 			return fail("only a task has a component")
 		case !labelShape.MatchString(it.Component):
 			return fail("component %q is not lower-case words joined by hyphens", it.Component)
+		}
+	}
+	if it.Assignee != (Person{}) {
+		switch err := CheckPersonName(it.Assignee.Name); {
+		case schema == SchemaVersion || !keyedID.MatchString(it.ID):
+			return fail("an assignee needs a tracker of format %s, such as a server's project", KeyedFormat)
+		case it.Type != TypeTask && it.Type != TypeBug:
+			return fail("only a task has an assignee")
+		case err != nil:
+			return fail("assignee: %w", err)
 		}
 	}
 	if it.Order != "" && (it.Type != TypeEpic || it.Schema != KeyedSchema || !order.Valid(it.Order)) {

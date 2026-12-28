@@ -1,0 +1,316 @@
+package cli
+
+import (
+	"cmp"
+	"encoding/json"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/hvish/taskroll"
+	"github.com/hvish/taskroll/internal/db"
+	"github.com/hvish/taskroll/internal/oidctest"
+	"github.com/hvish/taskroll/internal/web"
+)
+
+const robinSub, kimSub = "sub-4711-r", "sub-4712-k"
+
+// team is a server that two accounts may use, both signed in, with a project
+// SHOP of an epic and two tasks. as sends a request of one of them.
+type team struct {
+	t     *testing.T
+	at    string
+	data  string
+	idp   *oidctest.Provider
+	store *db.DB
+	who   map[string]*member
+}
+
+type member struct {
+	browser     *http.Client
+	csrf, token string
+}
+
+func newTeam(t *testing.T) *team {
+	t.Helper()
+	data, store, all := newStore(t)
+	p, err := all.Project("SHOP")
+	if err != nil {
+		t.Fatal(err)
+	}
+	epic, err := p.CreateEpic("ana", taskroll.NewEpic{Title: "Epic"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, title := range []string{"first", "second"} {
+		if _, err := p.AddTask("ana", taskroll.NewTask{Epic: epic, Title: title}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tm := &team{t: t, data: data, idp: oidctest.New(t), store: store, who: map[string]*member{}}
+	srv := httptest.NewUnstartedServer(nil)
+	tm.at = "http://" + srv.Listener.Addr().String()
+	accounts := []string{robinSub, kimSub}
+	cfg := hostedConfig(store, tm.at, mayUse(accounts))
+	cfg.Issuer, cfg.ClientID, cfg.ClientSecret = tm.idp.URL, "taskroll-client", "s3cret"
+	cfg.Accounts, cfg.State = accounts, filepath.Join(data, "server")
+	h, err := web.NewHosted(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.Close)
+	srv.Config.Handler = h.Handler()
+	srv.Start()
+	t.Cleanup(srv.Close)
+	tm.signIn(robinSub, "robin", "")
+	tm.signIn(kimSub, "kim@example.com", "Kim Berg")
+	return tm
+}
+
+func (tm *team) signIn(sub, username, name string) {
+	tm.t.Helper()
+	tm.idp.Subject = sub
+	tm.idp.Tamper = func(c map[string]any) {
+		c["preferred_username"], c["name"], c["email"] = username, name, sub+"@example.com"
+	}
+	jar, _ := cookiejar.New(nil)
+	m := &member{browser: &http.Client{Jar: jar}}
+	status, page := call(tm.t, m.browser, http.MethodGet, tm.at+"/", "", nil)
+	_, rest, _ := strings.Cut(page, `name="taskroll-token" content="`)
+	m.csrf, _, _ = strings.Cut(rest, `"`)
+	if status != http.StatusOK || m.csrf == "" {
+		tm.t.Fatalf("%s: %d %s", sub, status, page)
+	}
+	tm.who[sub] = m
+	var made struct{ Token string }
+	if err := json.Unmarshal([]byte(tm.post(sub, "/api/tokens", `{"name":"`+strings.Fields(cmp.Or(name, username))[0]+`"}`, http.StatusOK)), &made); err != nil {
+		tm.t.Fatal(err)
+	}
+	m.token = made.Token
+}
+
+func (tm *team) post(sub, path, body string, want int) string {
+	tm.t.Helper()
+	m := tm.who[sub]
+	status, got := call(tm.t, m.browser, http.MethodPost, tm.at+path, body, map[string]string{"X-Taskroll-Token": m.csrf, "Origin": tm.at})
+	if status != want {
+		tm.t.Errorf("%s %s: %d %s", path, body, status, got)
+	}
+	return got
+}
+
+func (tm *team) get(sub, path string, into any) string {
+	tm.t.Helper()
+	status, got := call(tm.t, tm.who[sub].browser, http.MethodGet, tm.at+path, "", nil)
+	if err := json.Unmarshal([]byte(got), into); err != nil || status != http.StatusOK {
+		tm.t.Errorf("%s: %d %s", path, status, got)
+	}
+	return got
+}
+
+func (tm *team) run(sub string, want int, args ...string) string {
+	tm.t.Helper()
+	body, _ := json.Marshal(web.CommandRequest{Args: args, Project: "SHOP"})
+	status, got := call(tm.t, http.DefaultClient, http.MethodPost, tm.at+web.CommandPath, string(body), map[string]string{"Authorization": "Bearer " + tm.who[sub].token})
+	var reply web.CommandReply
+	if err := json.Unmarshal([]byte(got), &reply); err != nil || status != want {
+		tm.t.Errorf("%v: %d %s", args, status, got)
+	}
+	return reply.Output + reply.Error
+}
+
+type assigned struct {
+	ID       string      `json:"id"`
+	Assignee *web.Person `json:"assignee"`
+}
+
+func ids(rows []assigned) string {
+	var out []string
+	for _, r := range rows {
+		out = append(out, r.ID)
+	}
+	return strings.Join(out, " ")
+}
+
+func TestAssignOverHTTP(t *testing.T) {
+	tm := newTeam(t)
+	var seen strings.Builder // everything that was answered
+	var meta struct {
+		People []web.Person
+		Me     string
+		Actor  string
+	}
+	for _, at := range []string{"/api/meta", "/api/meta?project=SHOP"} {
+		seen.WriteString(tm.get(kimSub, at, &meta))
+		// A user name that is an e-mail address gives way to the name.
+		if want := []web.Person{{ID: "#2", Name: "Kim Berg"}, {ID: "#1", Name: "robin"}}; !slices.Equal(meta.People, want) || meta.Me != "#2" || meta.Actor != "Kim Berg" {
+			t.Errorf("%+v", meta)
+		}
+	}
+	if status, _ := call(t, http.DefaultClient, http.MethodGet, tm.at+"/api/meta", "", nil); status != http.StatusUnauthorized {
+		t.Errorf("a stranger: %d", status)
+	}
+
+	edit := "/api/items/SHOP-2/edit"
+	robin := `{"assignee":{"from":"","to":"#1"}}`
+	m := tm.who[kimSub]
+	for name, h := range map[string]map[string]string{"no token": {"Origin": tm.at}, "another origin": {"Origin": "https://evil.example", "X-Taskroll-Token": m.csrf}} {
+		if status, _ := call(t, m.browser, http.MethodPost, tm.at+edit, robin, h); status != http.StatusForbidden {
+			t.Errorf("%s: %d", name, status)
+		}
+	}
+	var row assigned
+	got := tm.post(kimSub, edit, robin, http.StatusOK)
+	seen.WriteString(got)
+	if err := json.Unmarshal([]byte(got), &row); err != nil || row.Assignee == nil || *row.Assignee != (web.Person{ID: "#1", Name: "robin"}) {
+		t.Errorf("%s", got)
+	}
+	// Somebody else chose first.
+	if got := tm.post(kimSub, edit, `{"assignee":{"from":"","to":"#2"}}`, http.StatusConflict); !strings.Contains(got, `"item"`) {
+		t.Error(got)
+	}
+	for _, to := range []string{"#3", "#0", "#99999999999", robinSub, "sub"} {
+		tm.post(kimSub, edit, `{"assignee":{"from":"#1","to":"`+to+`"}}`, http.StatusUnprocessableEntity)
+	}
+	tm.post(kimSub, "/api/items/SHOP-1/edit", `{"assignee":{"from":"","to":"#1"}}`, http.StatusUnprocessableEntity)
+	tm.post(kimSub, "/api/tasks", `{"project":"SHOP","epic":"SHOP-1","title":"x","assignee":"#7"}`, http.StatusUnprocessableEntity)
+	seen.WriteString(tm.post(kimSub, "/api/tasks", `{"project":"SHOP","epic":"SHOP-1","title":"third","assignee":"#2"}`, http.StatusOK))
+
+	for q, want := range map[string]string{"me": "SHOP-4", "none": "SHOP-3", "%231": "SHOP-2", "me,none": "SHOP-3 SHOP-4", "%2377": ""} {
+		var rows []assigned
+		seen.WriteString(tm.get(kimSub, "/api/items?assignee="+q, &rows))
+		if ids(rows) != want {
+			t.Errorf("%s: %s", q, ids(rows))
+		}
+	}
+	var epic struct{ Children []assigned }
+	seen.WriteString(tm.get(robinSub, "/api/items/SHOP-1", &epic))
+	if len(epic.Children) != 3 || epic.Children[0].Assignee == nil || epic.Children[1].Assignee != nil {
+		t.Errorf("%+v", epic)
+	}
+
+	// Another name at the next sign-in, and it is the same person.
+	tm.signIn(robinSub, "alex", "")
+	seen.WriteString(tm.get(kimSub, "/api/items/SHOP-2", &row))
+	if row.Assignee.Name != "alex" || row.Assignee.ID != "#1" {
+		t.Errorf("%+v", row.Assignee)
+	}
+	tm.post(kimSub, edit, `{"assignee":{"from":"#1","to":""}}`, http.StatusOK)
+
+	for _, secret := range []string{"sub-47", "@example.com"} {
+		if strings.Contains(seen.String(), secret) {
+			t.Errorf("the board is told %s", secret)
+		}
+	}
+	var log []string
+	for _, e := range readLog(t, tm.data) {
+		if e.Via == "board" && e.Error == "" && strings.Contains(strings.Join(e.Args, " "), "assignee") {
+			log = append(log, e.Actor+": "+strings.Join(e.Args, " "))
+		}
+	}
+	if want := []string{"Kim Berg: edit SHOP-2 --assignee=robin#1", "Kim Berg: add SHOP-4 --epic=SHOP-1 --title=third --assignee=Kim Berg#2", "Kim Berg: edit SHOP-2 --assignee=none"}; !slices.Equal(log, want) {
+		t.Errorf("the log says %q", log)
+	}
+}
+
+func TestAssignByCommand(t *testing.T) {
+	tm := newTeam(t)
+	var all strings.Builder
+	says := func(got string, want ...string) {
+		t.Helper()
+		all.WriteString(got)
+		for _, w := range want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%q does not say %q", got, w)
+			}
+		}
+	}
+	says(tm.run(robinSub, 200, "edit", "SHOP-2", "--assignee", "me"))
+	says(tm.run(kimSub, 200, "show", "SHOP-2"), "assignee", "robin")
+	says(tm.run(kimSub, 200, "add", "--epic", "SHOP-1", "--title", "third", "--assignee", "kim berg"), "SHOP-4")
+	says(tm.run(kimSub, 200, "list", "--assignee", "me"), "SHOP-4")
+	says(tm.run(kimSub, 422, "edit", "SHOP-2", "--assignee", "kim"), "Kim Berg, robin", "or me, or none")
+	says(tm.run(kimSub, 422, "list", "--assignee", "nobody"), "Kim Berg, robin")
+	if got := tm.run(kimSub, 200, "list", "--assignee", "robin", "--json"); !strings.Contains(got, `"assignee": "robin"`) || strings.Contains(got, "SHOP-4") {
+		t.Error(got)
+	} else {
+		all.WriteString(got)
+	}
+	if got := tm.run(kimSub, 200, "list", "--assignee", "none"); !strings.Contains(got, "SHOP-3") || strings.Contains(got, "SHOP-2") {
+		t.Error(got)
+	}
+	tm.signIn(kimSub, "robin", "") // now there are two
+	says(tm.run(robinSub, 422, "edit", "SHOP-3", "--assignee", "robin"), "robin#1, robin#2")
+	says(tm.run(robinSub, 200, "edit", "SHOP-3", "--assignee", "robin#2"))
+	says(tm.run(robinSub, 200, "show", "SHOP-3"), "robin#2")
+	says(tm.run(robinSub, 200, "edit", "SHOP-3", "--assignee", "none"))
+	if got := tm.run(robinSub, 200, "show", "SHOP-3"); strings.Contains(got, "assignee") {
+		t.Error(got)
+	}
+	if strings.Contains(all.String(), "sub-47") || strings.Contains(all.String(), "@example") {
+		t.Errorf("a command says who the provider says it is: %s", all.String())
+	}
+	var log []string
+	for _, e := range readLog(t, tm.data) {
+		if e.Via == "command" && e.Error == "" {
+			log = append(log, strings.Join(e.Args, " "))
+		}
+	}
+	if want := []string{"edit SHOP-2 --assignee me assignee=robin#1", "add --epic SHOP-1 --title third --assignee kim berg assignee=Kim Berg#2", "edit SHOP-3 --assignee robin#2 assignee=robin#2", "edit SHOP-3 --assignee none"}; !slices.Equal(log, want) {
+		t.Errorf("the log says %q", log)
+	}
+}
+
+// Who signed in before the database kept it is known from the log of changes.
+func TestIntroduceFromTheLog(t *testing.T) {
+	data, store, _ := newStore(t)
+	state := filepath.Join(data, "server")
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	log := `{"at":"x","account":"a","actor":"old","via":"board","args":["sign-in"]}
+{"at":"x","account":"a","actor":"robin","via":"board","args":["sign-in"]}
+{"at":"x","account":"a","actor":"wrong","via":"command","args":["edit"]}
+{"at":"x","account":"b","actor":"kim@example.com","via":"board","args":["sign-in"]}
+{"at":"x","account":"c","actor":"c","via":"board","args":["sign-in"]}
+{"at":"x","account":"off","actor":"off the list","via":"board","args":["sign-in"]}
+{"at":"x","acc`
+	if err := os.WriteFile(filepath.Join(state, "audit.jsonl"), []byte(log), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	accounts := []string{"a", "b", "c", "new"}
+	for range 2 { // the second start changes nothing
+		if err := introduce(store, accounts, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.SignedIn("off", "off the list"); err != nil { // before it was taken off
+		t.Fatal(err)
+	}
+	people, me, err := store.For("a", mayUse(accounts)).People("SHOP")
+	var names []string
+	for _, p := range people {
+		names = append(names, p.Name)
+	}
+	if err != nil || !slices.Equal(names, []string{"account 2", "account 3", "robin"}) || me != 1 {
+		t.Errorf("%q %d %v", names, me, err)
+	}
+	if err := introduce(created(t), accounts, filepath.Join(data, "nowhere")); err != nil {
+		t.Error(err)
+	}
+}
+
+func created(t *testing.T) *db.DB {
+	t.Helper()
+	d, err := db.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	return d
+}

@@ -8,9 +8,10 @@ const initials = (name: string) =>
     .map((w) => w[0])
     .join("") || "?";
 
-export function Avatar({ name, className }: { name: string; className?: string }) {
+// label says more than the name where that is needed.
+export function Avatar({ name, label = name, className }: { name: string; label?: string; className?: string }) {
   return (
-    <span title={name} className={cn("grid size-7 shrink-0 place-items-center rounded-full bg-primary/85 text-[0.6875rem] font-semibold text-primary-foreground uppercase", className)}>
+    <span role="img" aria-label={label} title={label} className={cn("grid size-7 shrink-0 place-items-center rounded-full bg-primary/85 text-[0.6875rem] font-semibold text-primary-foreground uppercase", className)}>
       {initials(name)}
     </span>
   );

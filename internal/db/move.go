@@ -22,8 +22,9 @@ var archiveName = regexp.MustCompile(`^[0-9]{4}-Q[1-4]\.jsonl$`)
 
 // Imported is what Import did.
 type Imported struct {
-	Items int
-	IDs   [][2]string // the old and the new id of each item, when they changed
+	Items  int
+	IDs    [][2]string // the old and the new id of each item, when they changed
+	People []ImportedPerson
 }
 
 // Import copies the tracker directory at dir into a new project. One of
@@ -102,6 +103,9 @@ func (d *DB) Import(key, dir, name string, ready func(Imported) error) (res Impo
 	err = d.write(func(tx *sql.Tx) error {
 		in, err := addProject(tx, key, settings)
 		if err != nil {
+			return err
+		}
+		if res.People, err = link(tx, src.files); err != nil {
 			return err
 		}
 		if err := d.fill(tx, in, src); err != nil {

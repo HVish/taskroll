@@ -150,9 +150,12 @@ func runServer(cmd *cobra.Command, s serverSettings) error {
 	if err != nil {
 		return err
 	}
-	cfg := hostedConfig(store, origin, mayUse)
+	cfg := hostedConfig(store, origin, mayUse(s.Login.Accounts))
 	cfg.Issuer, cfg.ClientID, cfg.ClientSecret = s.Login.Issuer, s.Login.ClientID, strings.TrimSpace(string(secret))
 	cfg.Accounts, cfg.State = s.Login.Accounts, filepath.Join(root, "server")
+	if err := introduce(store, cfg.Accounts, cfg.State); err != nil {
+		return err
+	}
 	srv, err := web.NewHosted(cfg)
 	if err != nil {
 		return err
@@ -175,8 +178,32 @@ func runServer(cmd *cobra.Command, s serverSettings) error {
 }
 
 // mayUse is the one rule for who may see and change a project. Every account
-// that gets in may use every project, for now.
-func mayUse(_, _ string) bool { return true }
+// that gets in may use every project, for now. One that is taken off the list
+// may use none, and so is assigned no more tasks.
+func mayUse(accounts []string) db.Access {
+	return func(account, _ string) bool { return slices.Contains(accounts, account) }
+}
+
+// introduce tells the database who signed in before it kept that, from the log
+// of changes, so that they can be assigned tasks without signing in again.
+func introduce(store *db.DB, accounts []string, state string) error {
+	missing, err := store.Unknown(accounts)
+	if err != nil || len(missing) == 0 {
+		return err
+	}
+	names, err := web.SignedInAs(state)
+	if err != nil {
+		return err
+	}
+	for _, account := range missing {
+		if name, ok := names[account]; ok {
+			if _, err := store.SignedIn(account, name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
 
 // everything is the rule for the server itself, which is nobody's account.
 func everything(_, _ string) bool { return true }
@@ -195,7 +222,8 @@ func hostedConfig(store *db.DB, origin string, may db.Access) web.HostedConfig {
 		Run: func(account, actor string, req web.CommandRequest) (web.Ran, error) {
 			return runServed(board(account).View, actor, req) // which deletes no project
 		},
-		Check: store.Check,
+		SignedIn: store.SignedIn,
+		Check:    store.Check,
 	}
 }
 
@@ -285,6 +313,13 @@ func serverImportCmd() *cobra.Command {
 				o.printf("%d id(s) changed; %s has the old and the new ones\n", len(res.IDs), mapFile)
 			default:
 				o.printf("%d id(s) changed, the first from %s to %s\n", len(res.IDs), res.IDs[0][0], res.IDs[0][1])
+			}
+			for _, p := range res.People {
+				if p.Known {
+					o.printf("%d task(s) of %s went to the account of that name\n", p.Tasks, p.Name)
+				} else {
+					o.printf("%d task(s) of %s keep the name, which is not that of one account here: assign them again\n", p.Tasks, p.Name)
+				}
 			}
 			return nil
 		},
