@@ -279,7 +279,7 @@ func (p *Project) AddEntry(actor string, e NewEntry) (Item, error) {
 		var id string
 		if c.Series != "" {
 			var err error
-			if id, err = p.nextOrFirst(c.Series); err != nil {
+			if id, err = p.nextOrFirst(files, c.Series); err != nil {
 				return nil, err
 			}
 		} else {

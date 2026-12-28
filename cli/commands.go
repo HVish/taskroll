@@ -261,7 +261,7 @@ func (tr *tracker) runSetStatus(o out, id, status, on string) error {
 		return err
 	}
 	o.printf("%s is %s\n", it.ID, it.Status)
-	regenerated(o)
+	regenerated(o, p)
 	return nil
 }
 
@@ -338,7 +338,7 @@ func (tr *tracker) editCmd() *cobra.Command {
 			if it.Type == taskroll.TypeTask || it.Type == taskroll.TypeBug {
 				o.printf("  %s\n", p.Markdown().RenderLine(it))
 			}
-			regenerated(o)
+			regenerated(o, p)
 			return nil
 		},
 	}
@@ -573,8 +573,7 @@ func (tr *tracker) configShowCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			dir := p.Dir
-			entries, format, err := taskroll.SettingEntries(dir)
+			entries, format, err := p.SettingEntries()
 			if err != nil {
 				return err
 			}
@@ -585,7 +584,7 @@ func (tr *tracker) configShowCmd() *cobra.Command {
 					Settings []taskroll.SettingEntry `json:"settings"`
 				}{format.String(), entries})
 			}
-			file := filepath.Join(dir, taskroll.SettingsFile)
+			file := filepath.Join(p.Dir, taskroll.SettingsFile)
 			if tr.served != nil {
 				file = taskroll.SettingsFile // where a server keeps it is its own business
 			}

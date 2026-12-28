@@ -144,7 +144,7 @@ A tracker lives in the repository by default, and that needs no server, account 
 | Works offline | yes | no |
 | History of changes | git | the server's log |
 
-A tracker has one home. Nothing syncs between the two, so there is never a second copy to reconcile. The files are the same in both, so moving is a copy: put the tracker directory in the server's data directory, or back into a repository.
+A tracker has one home. Nothing syncs between the two, so there is never a second copy to reconcile. A server keeps its tasks in a SQLite database. `taskroll server import SHOP docs/tasks` copies a repository's tracker into it as the project `SHOP`, and `taskroll server export SHOP docs/tasks` writes it back as files, the same as they went in. Import does not copy the tracker's `README.md`.
 
 **Run the server.** It speaks plain HTTP and belongs behind a proxy that adds HTTPS and passes the `Host` header on. Register `https://tasks.example.com/login/callback` as the redirect address with your OpenID Connect provider (Forgejo, GitLab, Keycloak and the like), then:
 
@@ -153,7 +153,7 @@ taskroll server setup               # asks for the address, the provider and the
 taskroll server
 ```
 
-`setup` checks the provider, makes an empty tracker if there is none, and writes `~/.taskroll/server.json`; run it again to change something. Nobody gets in until you list them: sign in once, the page shows your account's id, and `taskroll server setup --account ID` lets it in. The id is the provider's own (`sub`), because a name can be given to somebody else.
+`setup` checks the provider, makes a database with one empty project if there is none, and writes `~/.taskroll/server.json`; run it again to change something. Nobody gets in until you list them: sign in once, the page shows your account's id, and `taskroll server setup --account ID` lets it in. The id is the provider's own (`sub`), because a name can be given to somebody else.
 
 ```json
 {
@@ -169,7 +169,7 @@ taskroll server
 }
 ```
 
-Every setting is also a flag of `taskroll server`, which is enough for a container; the `Dockerfile` builds an image of the same command. Changes are dated in the server's time zone, so set `TZ` if it is not yours. One server holds one tracker.
+Every setting is also a flag of `taskroll server`, which is enough for a container; the `Dockerfile` builds an image of the same command. Changes are dated in the server's time zone, so set `TZ` if it is not yours. One server serves one project.
 
 **Use it.** In a repository, on any machine:
 
@@ -183,9 +183,9 @@ A machine needs only the server's address, never the provider's details. `login`
 
 What belongs to a machine rather than a repository is in `~/.taskroll`: `tokens.json` for the servers it signed in to, and the server's settings where one runs. Set `TASKROLL_HOME` to keep it elsewhere.
 
-`fmt`, `index`, `upgrade`, `serve` and the merge driver are about files in a repository, so they say so and stop. Run them in the server's data directory when you need them.
+`fmt`, `index`, `upgrade`, `serve` and the merge driver are about files in a repository, so they say so and stop. To change a server's settings, export the project, edit its `taskroll.json`, and import it into a new data directory; bring `server/` along to keep the access tokens and the log.
 
-**Back up the data directory as a whole.** It holds the tracker, the tokens' hashes (`server/tokens.json`) and the log of every change (`server/audit.jsonl`).
+**Back up the data directory as a whole.** It holds the tasks (`taskroll.db`), the tokens' hashes (`server/tokens.json`) and the log of every change (`server/audit.jsonl`). A plain copy of a database can catch it in the middle of a write, so copy that file with `sqlite3 taskroll.db ".backup copy.db"`, which is safe while the server runs. Run it where the server runs: a container and its host may not see each other's locks.
 
 ## Working in parallel
 

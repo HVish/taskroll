@@ -146,14 +146,14 @@ func (p *Project) AddTask(actor string, t NewTask) (Item, error) {
 		}
 		allocated := t.ID == ""
 		if allocated {
-			if t.ID, err = p.NextID(t.Series); err != nil {
+			if t.ID, err = p.nextIn(files, t.Series); err != nil {
 				return nil, err
 			}
 		}
 		if !idShape.MatchString(t.ID) {
 			return nil, fmt.Errorf("id %q is not of the form PAY-031 or PAY-012.1", t.ID)
 		}
-		used, err := p.UsedIDs()
+		used, err := p.usedIn(files)
 		if err != nil {
 			return nil, err
 		}
@@ -162,7 +162,7 @@ func (p *Project) AddTask(actor string, t NewTask) (Item, error) {
 		}
 		// NextID already counted past other branches; a hand-picked id has not.
 		if !allocated {
-			elsewhere, err := ElsewhereIDs(p.Dir)
+			elsewhere, err := p.elsewhere()
 			if err != nil {
 				return nil, err
 			}

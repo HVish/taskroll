@@ -80,7 +80,7 @@ func (tr *tracker) newEntryCmd() *cobra.Command {
 		}
 		o := out{cmd.OutOrStdout()}
 		o.printf("filed %s: %s\n", it.ID, it.Title)
-		regenerated(o)
+		regenerated(o, p)
 		return nil
 	}
 	return cmd

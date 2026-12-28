@@ -65,6 +65,21 @@ func (p *Project) Archive(version string, at time.Time) (ArchiveResult, error) {
 	quarter := (int(at.Month())-1)/3 + 1
 	archivePath := filepath.Join(p.Dir, "archive", fmt.Sprintf("%d-Q%d.jsonl", at.Year(), quarter))
 
+	if p.Records != nil {
+		err := p.Records.Write(func(files []*File) (Change, error) {
+			pending, epics := p.closedEntries(files), completedEpics(files)
+			if len(pending) == 0 && len(epics) == 0 {
+				return Change{}, nil
+			}
+			lines, err := p.archiveLines(pending, epics, version, at)
+			if err != nil {
+				return Change{}, err
+			}
+			res = ArchiveResult{Archived: len(pending), Epics: len(epics), File: archivePath}
+			return Change{Files: swept(files, pending, epics, version, filepath.Base(archivePath)), Archive: filepath.Base(archivePath), Lines: lines}, nil
+		})
+		return res, err
+	}
 	err := p.Store("").Mutate(func(files []*File) ([]*File, error) {
 		pending := p.closedEntries(files)
 		epics := completedEpics(files)
@@ -81,33 +96,7 @@ func (p *Project) Archive(version string, at time.Time) (ArchiveResult, error) {
 		if err := WriteFileAtomic(archivePath, []byte(body)); err != nil {
 			return nil, err
 		}
-		gone := map[string]bool{}
-		for _, e := range pending {
-			gone[e.item.ID] = true
-		}
-		var changed []*File
-		for _, f := range files {
-			if f.IsEpic() {
-				continue
-			}
-			kept := f.Items[:0:0]
-			for _, it := range f.Items {
-				if !gone[it.ID] {
-					kept = append(kept, it)
-				}
-			}
-			if len(kept) != len(f.Items) {
-				f.Items = kept
-				changed = append(changed, f)
-			}
-		}
-		for _, f := range epics {
-			f.Epic.Archived = version
-			f.Epic.ArchivedFile = filepath.Base(archivePath)
-			f.Epic.Intro, f.Epic.Outro, f.Items = "", "", nil
-			changed = append(changed, f)
-		}
-		for _, f := range changed {
+		for _, f := range swept(files, pending, epics, version, filepath.Base(archivePath)) {
 			if err := f.Save(); err != nil {
 				return nil, err
 			}
@@ -122,6 +111,38 @@ func (p *Project) Archive(version string, at time.Time) (ArchiveResult, error) {
 		return nil, nil
 	})
 	return res, err
+}
+
+// swept takes the archived work out of files and returns the ones it changed:
+// the entries go, and an epic becomes a tombstone.
+func swept(files []*File, pending []closedEntry, epics []*File, version, archive string) []*File {
+	gone := map[string]bool{}
+	for _, e := range pending {
+		gone[e.item.ID] = true
+	}
+	var changed []*File
+	for _, f := range files {
+		if f.IsEpic() {
+			continue
+		}
+		kept := f.Items[:0:0]
+		for _, it := range f.Items {
+			if !gone[it.ID] {
+				kept = append(kept, it)
+			}
+		}
+		if len(kept) != len(f.Items) {
+			f.Items = kept
+			changed = append(changed, f)
+		}
+	}
+	for _, f := range epics {
+		f.Epic.Archived = version
+		f.Epic.ArchivedFile = archive
+		f.Epic.Intro, f.Epic.Outro, f.Items = "", "", nil
+		changed = append(changed, f)
+	}
+	return changed
 }
 
 func (p *Project) closedEntries(files []*File) []closedEntry {
@@ -163,9 +184,7 @@ func completedEpics(files []*File) []*File {
 	return out
 }
 
-// buildArchive returns the quarter file with the new records appended. An
-// epic's body is its markdown as it read before the sweep, without the
-// generated banner: the archive keeps the work as it was.
+// buildArchive returns the quarter file with the new records appended.
 func (p *Project) buildArchive(archivePath string, pending []closedEntry, epics []*File, version string, at time.Time) (string, error) {
 	existing, err := os.ReadFile(archivePath)
 	if err != nil && !os.IsNotExist(err) {
@@ -178,14 +197,28 @@ func (p *Project) buildArchive(archivePath string, pending []closedEntry, epics 
 			b.WriteString("\n")
 		}
 	}
+	lines, err := p.archiveLines(pending, epics, version, at)
+	if err != nil {
+		return "", err
+	}
+	for _, line := range lines {
+		b.WriteString(line + "\n")
+	}
+	return b.String(), nil
+}
+
+// archiveLines are the archive's records for swept work. An epic's body is
+// its markdown as it read before the sweep, without the generated banner: the
+// archive keeps the work as it was.
+func (p *Project) archiveLines(pending []closedEntry, epics []*File, version string, at time.Time) ([]string, error) {
+	var lines []string
 	day := at.Format("2006-01-02")
 	add := func(rec ArchiveRecord) error {
 		line, err := json.Marshal(rec)
 		if err != nil {
 			return err
 		}
-		b.Write(line)
-		b.WriteString("\n")
+		lines = append(lines, string(line))
 		return nil
 	}
 	for _, e := range pending {
@@ -194,7 +227,7 @@ func (p *Project) buildArchive(archivePath string, pending []closedEntry, epics 
 			ArchivedAt: version, ArchivedOn: day, Source: EntryRel(e.spec, e.item),
 			Meta: EntryMeta(e.spec, e.item), Body: e.item.Description,
 		}); err != nil {
-			return "", err
+			return nil, err
 		}
 	}
 	plain := p.Markdown()
@@ -205,8 +238,8 @@ func (p *Project) buildArchive(archivePath string, pending []closedEntry, epics 
 			ArchivedAt: version, ArchivedOn: day, Source: "epics/" + EpicFileName(f),
 			Meta: map[string]string{}, Body: plain.RenderEpic(f),
 		}); err != nil {
-			return "", err
+			return nil, err
 		}
 	}
-	return b.String(), nil
+	return lines, nil
 }

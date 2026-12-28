@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,6 +44,7 @@ func servedDemo(t *testing.T) (server *repo, client *repo, url string) {
 			t.Fatal(err)
 		}
 	}
+	want(t, server.tr("server", "import", "SHOP", "docs/tasks", "--data", server.dir), "imported ", " as SHOP")
 	addr := freeAddr(t)
 	url = "http://" + addr
 	c := exec.Command(bin, "server", "--url", url, "--listen", addr, "--data", server.dir, "--issuer", "http://127.0.0.1:1",
@@ -113,9 +116,11 @@ func TestServerRunsTheSameCommands(t *testing.T) {
 		{"epic", "new", "--slug", "more", "--title", "More"},
 		{"new", "opportunity", "--title", "Gift cards", "--source", "customer", "--body-file", body},
 		{"list", "--unknown-flag"}, {"list", "--all", "--label", "x"},
+		{"archive", "v9"}, {"archive", "v9"}, {"list", "--all"}, {"epic", "list", "--all"}, {"burndown", "--group-by", "month"},
 	} {
 		a, errA := local.cmd(bin, args...)
 		b, errB := client.cmd(bin, args...)
+		a = strings.ReplaceAll(a, "regenerated the generated files\n", "") // a server has none
 		if a != b || (errA == nil) != (errB == nil) {
 			t.Errorf("%v differs\nin the repository (%v):\n%s\non the server (%v):\n%s", args, errA, a, errB, b)
 		}
@@ -131,9 +136,48 @@ func TestServerRunsTheSameCommands(t *testing.T) {
 	if strings.Contains(string(log), `"args":["list"`) {
 		t.Error("the log of changes holds reads")
 	}
-	// What the server wrote is an ordinary tracker: it could go back into a
-	// repository as it is.
+	// What the server holds can go back into a repository, where it is what
+	// the same commands made there, but for who made it and when.
+	at := filepath.Join(t.TempDir(), "tasks")
+	server.tr("server", "export", "SHOP", at, "--data", server.dir)
+	mine := filepath.Join(local.dir, "docs", "tasks")
+	if a, b := readTree(t, mine), readTree(t, at); len(a) != len(b) {
+		t.Errorf("exported %d files, not %d", len(b), len(a))
+	} else {
+		for name, want := range a {
+			if b[name] != want {
+				t.Errorf("%s differs\nin the repository:\n%s\nexported:\n%s", name, want, b[name])
+			}
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(server.dir, "docs", "tasks")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(filepath.Join(server.dir, "docs", "tasks"), os.DirFS(at)); err != nil {
+		t.Fatal(err)
+	}
 	want(t, server.tr("index", "--check"), "up to date")
+}
+
+var stamps = regexp.MustCompile(`"(created_at|closed_at|created_by|closed_by|author)":"[^"]*"`)
+
+// readTree reads a tracker directory's files but its README, which people
+// write, with the stamps taken out.
+func readTree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := fs.WalkDir(os.DirFS(dir), ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || path == "README.md" {
+			return err
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, path))
+		out[path] = stamps.ReplaceAllString(string(raw), "")
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 func TestServerKeepsRepositoryCommandsOut(t *testing.T) {
@@ -228,9 +272,12 @@ func TestSetupAndBrowserLogin(t *testing.T) {
 	}
 	want(t, r.fails("server"), "server setup")
 	want(t, r.fails("server", "setup", "--url", server), "give --issuer")
-	want(t, r.fails("server", "setup", "--url", server, "--issuer", "http://127.0.0.1:1", "--client-id", "x"), "does not answer as an OpenID Connect provider")
-	want(t, r.tr("server", "setup", "--url", server, "--listen", addr, "--issuer", idp.URL, "--client-id", "taskroll-client", "--client-secret-file", secret),
-		"made an empty tracker", server+"/login/callback", "nobody may sign in yet")
+	want(t, r.fails("server", "setup", "--url", server, "--issuer", "http://127.0.0.1:1", "--client-id", "x", "--project", "SHOP"), "does not answer as an OpenID Connect provider")
+	full := []string{"server", "setup", "--url", server, "--listen", addr, "--issuer", idp.URL, "--client-id", "taskroll-client", "--client-secret-file", secret}
+	want(t, r.fails(full...), "give --project")
+	want(t, r.fails(append(full, "--project", "shop")...), "capital letters")
+	want(t, r.tr(append(full, "--project", "SHOP")...),
+		"with the empty project SHOP", server+"/login/callback", "nobody may sign in yet")
 	want(t, r.tr("server", "setup", "--account", "7"), "wrote "+filepath.Join(home, "server.json"))
 	settings, err := os.ReadFile(filepath.Join(home, "server.json"))
 	if err != nil {
@@ -404,7 +451,7 @@ func TestLoginIsNotPassedOn(t *testing.T) {
 	if err := os.WriteFile(secret, []byte("s3cret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	genuine.tr("server", "setup", "--url", server, "--listen", addr, "--issuer", idp.URL, "--client-id", "taskroll-client", "--client-secret-file", secret, "--account", "7")
+	genuine.tr("server", "setup", "--url", server, "--listen", addr, "--issuer", idp.URL, "--client-id", "taskroll-client", "--client-secret-file", secret, "--account", "7", "--project", "SHOP")
 	genuine.startServer(server)
 
 	var traded atomic.Bool

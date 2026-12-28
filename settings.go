@@ -421,14 +421,30 @@ func SettingEntries(trackerDir string) ([]SettingEntry, Format, error) {
 	if err != nil {
 		return nil, Format{}, err
 	}
-	var doc map[string]any
 	raw, err := os.ReadFile(filepath.Join(trackerDir, SettingsFile))
-	if err == nil {
+	if err != nil && !os.IsNotExist(err) {
+		return nil, Format{}, err
+	}
+	return settingEntries(s, raw)
+}
+
+// SettingEntries is the function of that name, wherever the project keeps
+// its settings.
+func (p *Project) SettingEntries() ([]SettingEntry, Format, error) {
+	if p.Records != nil {
+		return settingEntries(p.Settings, p.settings)
+	}
+	return SettingEntries(p.Dir)
+}
+
+// settingEntries lists the settings s, read from raw, which is empty for a
+// tracker with no settings file.
+func settingEntries(s Settings, raw []byte) ([]SettingEntry, Format, error) {
+	var doc map[string]any
+	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &doc); err != nil {
 			return nil, Format{}, err
 		}
-	} else if !os.IsNotExist(err) {
-		return nil, Format{}, err
 	}
 	have := s.Version()
 	top, err := flatSettings(fullSettings(s, CurrentFormat))

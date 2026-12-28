@@ -23,27 +23,28 @@ var (
 // project's Reserved hook adds. Reusing an id would silently join two pieces
 // of work in every view that joins on it.
 func (p *Project) UsedIDs() (map[string]bool, error) {
-	used := map[string]bool{}
-	files, err := Load(p.Dir)
+	files, err := p.files()
 	if err != nil {
 		return nil, err
 	}
+	return p.usedIn(files)
+}
+
+// usedIn is UsedIDs for records already loaded, as they are inside a write.
+func (p *Project) usedIn(files []*File) (map[string]bool, error) {
+	used := map[string]bool{}
 	for _, f := range files {
 		for _, it := range f.Records() {
 			used[it.ID] = true
 		}
 	}
-	archives, err := filepath.Glob(filepath.Join(p.Dir, "archive", "*"))
+	archives, err := p.archives()
 	if err != nil {
 		return nil, err
 	}
-	for _, path := range archives {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
+	for _, text := range archives {
 		for _, re := range []*regexp.Regexp{boldID, jsonID} {
-			for _, m := range re.FindAllStringSubmatch(string(raw), -1) {
+			for _, m := range re.FindAllStringSubmatch(text, -1) {
 				used[m[1]] = true
 			}
 		}
@@ -58,23 +59,60 @@ func (p *Project) UsedIDs() (map[string]bool, error) {
 	return used, nil
 }
 
+// archives returns the text of the archive, in as many pieces as it is kept.
+func (p *Project) archives() ([]string, error) {
+	if p.Records != nil {
+		return p.Records.Archived()
+	}
+	paths, err := filepath.Glob(filepath.Join(p.Dir, "archive", "*"))
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, string(raw))
+	}
+	return out, nil
+}
+
+// elsewhere is ElsewhereIDs, for a project that can have an elsewhere: other
+// branches hold only files.
+func (p *Project) elsewhere() (map[string]bool, error) {
+	if p.Records != nil {
+		return nil, nil
+	}
+	return ElsewhereIDs(p.Dir)
+}
+
 // NextID returns one past the highest whole number a series has ever issued.
 // It does not fill gaps: an id that has been used is spent. It also counts
 // past every id another branch or worktree holds, so two branches filing
 // into one series at once get different numbers.
 func (p *Project) NextID(series string) (string, error) {
+	files, err := p.files()
+	if err != nil {
+		return "", err
+	}
+	return p.nextIn(files, series)
+}
+
+func (p *Project) nextIn(files []*File, series string) (string, error) {
 	if !seriesShape.MatchString(series) {
 		return "", fmt.Errorf("series %q is not a bare prefix such as R or FE", series)
 	}
 	series = strings.ToUpper(series)
-	used, err := p.UsedIDs()
+	used, err := p.usedIn(files)
 	if err != nil {
 		return "", err
 	}
 	if !hasSeries(used, series) {
 		return "", fmt.Errorf("series %q has no existing item to number from; file the first one with --id %s-001", series, series)
 	}
-	elsewhere, err := ElsewhereIDs(p.Dir)
+	elsewhere, err := p.elsewhere()
 	if err != nil {
 		return "", err
 	}
@@ -94,15 +132,15 @@ func (p *Project) NextID(series string) (string, error) {
 }
 
 // nextOrFirst is NextID for a series a collection owns, which starts at 001.
-func (p *Project) nextOrFirst(series string) (string, error) {
-	used, err := p.UsedIDs()
+func (p *Project) nextOrFirst(files []*File, series string) (string, error) {
+	used, err := p.usedIn(files)
 	if err != nil {
 		return "", err
 	}
 	if !hasSeries(used, series) {
 		return series + "-001", nil
 	}
-	return p.NextID(series)
+	return p.nextIn(files, series)
 }
 
 func hasSeries(ids map[string]bool, series string) bool {

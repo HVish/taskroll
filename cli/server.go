@@ -19,6 +19,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/hvish/taskroll"
+	"github.com/hvish/taskroll/internal/db"
 	"github.com/hvish/taskroll/internal/web"
 )
 
@@ -62,7 +63,7 @@ func readServerSettings() (serverSettings, error) {
 func serverFlags(cmd *cobra.Command, f *serverSettings) {
 	fl := cmd.Flags()
 	fl.StringVar(&f.URL, "url", "", "the address people use, e.g. https://tasks.example.com")
-	fl.StringVar(&f.Data, "data", "", "directory that holds the tracker")
+	fl.StringVar(&f.Data, "data", "", "directory that holds the database")
 	fl.StringVar(&f.Listen, "listen", "", "address to listen on (default 127.0.0.1:8080)")
 	fl.StringVar(&f.Login.Issuer, "issuer", "", "the OpenID Connect provider's issuer address")
 	fl.StringVar(&f.Login.ClientID, "client-id", "", "this server's client id with the provider")
@@ -102,8 +103,9 @@ func serverCmd() *cobra.Command {
 			"server setup writes; a flag overrides one for this run, and flags alone are enough.\n" +
 			"Only the accounts listed get in, by the provider's own id for them; someone who is\n" +
 			"refused is shown theirs.\n\n" +
-			"Back up the data directory as a whole: the tracker, the tokens' hashes and the log of\n" +
-			"changes.",
+			"The tasks are in " + db.FileName + " in the data directory, beside the tokens' hashes and the\n" +
+			"log of changes. Back up all of it, the database with SQLite's own backup rather than a\n" +
+			"copy of a file that may be in the middle of a write.",
 		Example: "  TRACKER server setup\n  TRACKER server\n  TRACKER server --listen :8080",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -115,7 +117,7 @@ func serverCmd() *cobra.Command {
 		},
 	}
 	serverFlags(cmd, &flags)
-	cmd.AddCommand(serverSetupCmd())
+	cmd.AddCommand(serverSetupCmd(), serverImportCmd(), serverExportCmd())
 	return cmd
 }
 
@@ -129,26 +131,24 @@ func runServer(cmd *cobra.Command, s serverSettings) error {
 	if err != nil {
 		return err
 	}
-	// Never the config of a directory above, and never a tracker made here on
-	// the fly: with the wrong directory mounted that would look like every
-	// task being gone.
-	if _, err := os.Stat(filepath.Join(root, taskroll.ConfigFile)); err != nil {
-		return fmt.Errorf("no tracker in %s: run init there first (%w)", root, err)
-	}
-	_, cfg, err := taskroll.FindConfig(root)
-	if err != nil {
-		return err
-	}
-	if cfg.Server != "" {
-		return fmt.Errorf("%s names a server; the data directory must hold the tracker itself", filepath.Join(root, taskroll.ConfigFile))
-	}
-	dir := filepath.Join(root, filepath.FromSlash(cfg.Dir))
 	origin, err := taskroll.ServerURL(s.URL)
 	if err != nil {
 		return err
 	}
+	store, err := openDB(root)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = store.Close() }()
+	keys, err := store.Keys()
+	if err != nil {
+		return err
+	}
+	if len(keys) != 1 {
+		return fmt.Errorf("%s holds %d projects; this release serves one", filepath.Join(root, db.FileName), len(keys))
+	}
 	open := func() (*taskroll.Project, error) {
-		p, err := openAt(dir)
+		p, err := store.Project(keys[0])
 		if err == nil {
 			p.Link = func(it taskroll.Item) string { return web.ItemURL(origin, it.ID) }
 		}
@@ -157,9 +157,6 @@ func runServer(cmd *cobra.Command, s serverSettings) error {
 	p, err := open()
 	if err != nil {
 		return err
-	}
-	if !p.Initialised() {
-		return taskroll.ErrNotInitialised
 	}
 	if _, err := p.Load(); err != nil {
 		return err
@@ -193,11 +190,114 @@ func runServer(cmd *cobra.Command, s serverSettings) error {
 	return nil
 }
 
+// openDB opens the database in a data directory, and says how to get one.
+func openDB(dir string) (*db.DB, error) {
+	d, err := db.Open(dir)
+	if errors.Is(err, db.ErrNone) {
+		return nil, fmt.Errorf("%w: make one with %s, or from a tracker's files with %s", err, inv("server setup"), inv("server import"))
+	}
+	return d, err
+}
+
+// dataDir is the data directory a command works on: the flag's, else the
+// settings'.
+func dataDir(flag string) (string, error) {
+	if flag == "" {
+		s, err := readServerSettings()
+		if err != nil {
+			return "", err
+		}
+		flag = s.Data
+	}
+	if flag == "" {
+		return "", fmt.Errorf("no --data given or set; run: %s", inv("server setup"))
+	}
+	return filepath.Abs(flag)
+}
+
+func serverImportCmd() *cobra.Command {
+	var data string
+	cmd := &cobra.Command{
+		Use:   "import KEY DIR",
+		Short: "Copy a tracker's files into the server's database as a project",
+		Long: "Copies the tracker directory DIR (the one with taskroll.json) into a new project named\n" +
+			"KEY, and makes the database if there is none. Every item keeps its id. The copy is read\n" +
+			"back and compared before it is kept; DIR is not changed. Its README.md is not copied.",
+		Example: "  TRACKER server import SHOP docs/tasks",
+		Args:    cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			root, err := dataDir(data)
+			if err != nil {
+				return err
+			}
+			// Nothing is made for an import that cannot work.
+			if err := db.CheckKey(args[0]); err != nil {
+				return err
+			}
+			if p, err := openAt(args[1]); err != nil {
+				return err
+			} else if !p.Initialised() {
+				return fmt.Errorf("%s holds no tracker", args[1])
+			}
+			d, err := db.Open(root)
+			if errors.Is(err, db.ErrNone) {
+				if err := os.MkdirAll(root, 0o700); err != nil {
+					return err
+				}
+				d, err = db.Create(root)
+			}
+			if err != nil {
+				return err
+			}
+			defer func() { _ = d.Close() }()
+			n, err := d.Import(args[0], args[1])
+			if err != nil {
+				return err
+			}
+			out{cmd.OutOrStdout()}.printf("imported %d item(s) as %s into %s\n", n, args[0], filepath.Join(root, db.FileName))
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&data, "data", "", "the server's data directory; default the one set up")
+	return cmd
+}
+
+func serverExportCmd() *cobra.Command {
+	var data string
+	cmd := &cobra.Command{
+		Use:   "export KEY DIR",
+		Short: "Write a project as a tracker's files",
+		Long: "Writes the project KEY to the new directory DIR as a repository keeps a tracker: the\n" +
+			"records, the archive, the settings and the generated markdown. The server may be running.",
+		Example: "  TRACKER server export SHOP docs/tasks",
+		Args:    cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			root, err := dataDir(data)
+			if err != nil {
+				return err
+			}
+			d, err := openDB(root)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = d.Close() }()
+			if err := d.Export(args[0], args[1]); err != nil {
+				return err
+			}
+			out{cmd.OutOrStdout()}.printf("exported %s to %s\n", args[0], args[1])
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&data, "data", "", "the server's data directory; default the one set up")
+	return cmd
+}
+
 func serverSetupCmd() *cobra.Command {
 	var flags serverSettings
+	var project string
 	cmd := &cobra.Command{
 		Use:   "setup",
-		Short: "Write this machine's server settings, and the tracker if there is none",
+		Short: "Write this machine's server settings, and the database if there is none",
 		Long: "Asks for what is missing, checks the OpenID Connect provider, and writes\n" +
 			"~/.taskroll/server.json (or under " + homeEnv + "). Run it again to change a setting:\n" +
 			"Enter keeps the value shown, and a flag sets one without asking for it. The client\n" +
@@ -214,14 +314,15 @@ func serverSetupCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return setUpServer(cmd, s.with(flags))
+			return setUpServer(cmd, s.with(flags), project)
 		},
 	}
 	serverFlags(cmd, &flags)
+	cmd.Flags().StringVar(&project, "project", "", "key of the first project, for a new database, e.g. SHOP")
 	return cmd
 }
 
-func setUpServer(cmd *cobra.Command, s serverSettings) error {
+func setUpServer(cmd *cobra.Command, s serverSettings, project string) error {
 	in, isFile := cmd.InOrStdin().(*os.File)
 	terminal := isFile && term.IsTerminal(int(in.Fd()))
 	e, given := out{cmd.ErrOrStderr()}, cmd.Flags().Changed
@@ -243,7 +344,7 @@ func setUpServer(cmd *cobra.Command, s serverSettings) error {
 		{"url", "Address people will use, e.g. https://tasks.example.com", &s.URL},
 		{"issuer", "OpenID Connect issuer, e.g. https://id.example.com", &s.Login.Issuer},
 		{"client-id", "Client id", &s.Login.ClientID},
-		{"data", "Directory for the tracker", &s.Data},
+		{"data", "Directory for the database", &s.Data},
 	} {
 		if given(q.flag) || (*q.to != "" && !asking) {
 			continue
@@ -270,6 +371,29 @@ func setUpServer(cmd *cobra.Command, s serverSettings) error {
 	}
 	if s.Data, err = filepath.Abs(s.Data); err != nil {
 		return err
+	}
+	_, err = os.Stat(filepath.Join(s.Data, db.FileName))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	fresh := err != nil
+	if fresh {
+		if project == "" {
+			if !terminal {
+				return errors.New("give --project, the first project's key: there is no terminal to ask on")
+			}
+			e.printf("Key of the first project, e.g. SHOP: ")
+			line, err := lines.ReadString('\n')
+			if err != nil {
+				return err
+			}
+			project = strings.TrimSpace(line)
+		}
+		if err := db.CheckKey(project); err != nil {
+			return err
+		}
+	} else if project != "" {
+		return fmt.Errorf("--project is for a new database, and %s has one", s.Data)
 	}
 	ctx := cmd.Context()
 	if ctx == nil {
@@ -311,16 +435,22 @@ func setUpServer(cmd *cobra.Command, s serverSettings) error {
 		s.Login.Accounts = []string{}
 	}
 	o := out{cmd.OutOrStdout()}
-	if _, err := os.Stat(filepath.Join(s.Data, taskroll.ConfigFile)); errors.Is(err, os.ErrNotExist) {
+	if fresh {
 		if err := os.MkdirAll(s.Data, 0o700); err != nil {
 			return err
 		}
-		if _, err := taskroll.Init(s.Data, taskroll.Config{Dir: "tasks"}); err != nil {
+		d, err := db.Create(s.Data)
+		if err != nil {
 			return err
 		}
-		o.printf("made an empty tracker in %s\n", s.Data)
-	} else if err != nil {
-		return err
+		err = d.NewProject(project)
+		if closeErr := d.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return err
+		}
+		o.printf("made a database in %s with the empty project %s\n", s.Data, project)
 	}
 	path, err := writeHomeJSON(serverFile, s)
 	if err != nil {
