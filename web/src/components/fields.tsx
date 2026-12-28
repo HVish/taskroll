@@ -302,7 +302,7 @@ export function EpicField({ row, meta, onRow, onOpen }: { row: Row; meta: Meta; 
 // out: as high as the shape, and larger for a finger.
 function Entry({ children, name, busy, onRemove }: { children: ReactNode; name: string; busy: boolean; onRemove: () => void }) {
   return (
-    <span className="inline-flex min-h-6 max-w-full items-stretch rounded-lg bg-secondary pl-2 text-xs font-medium text-secondary-foreground pointer-coarse:min-h-8">
+    <span className="inline-flex min-h-6 max-w-full items-stretch gap-1.5 rounded-lg bg-secondary pl-2 text-xs font-medium text-secondary-foreground pointer-coarse:min-h-8">
       <span className="min-w-0 self-center py-0.5 break-words">{children}</span>
       <button
         type="button"
@@ -310,7 +310,7 @@ function Entry({ children, name, busy, onRemove }: { children: ReactNode; name: 
         onClick={onRemove}
         aria-label={`Remove ${name}`}
         title={`Remove ${name}`}
-        className="grid w-6 shrink-0 place-items-center rounded-r-lg text-muted-foreground hover:bg-foreground/10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset pointer-coarse:w-8"
+        className="grid w-6 shrink-0 place-items-center rounded-r-lg text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset dark:hover:bg-destructive/25 pointer-coarse:w-8"
       >
         <X aria-hidden className="size-3" />
       </button>
