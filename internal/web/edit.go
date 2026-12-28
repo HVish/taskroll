@@ -85,6 +85,9 @@ func (q editRequest) edit() (e taskroll.Edit, args []string) {
 // fresh runs under the tracker's lock, so nothing changes between it and
 // the write.
 func (q editRequest) fresh(it taskroll.Item, epic string) error {
+	if it.Type == taskroll.TypeEpic && q != (editRequest{Title: q.Title, Intro: q.Intro}) {
+		return fmt.Errorf("%s is an epic; only its title and description change", it.ID)
+	}
 	for _, c := range []struct {
 		what  string
 		stale bool

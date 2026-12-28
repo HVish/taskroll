@@ -1,6 +1,7 @@
 import { Lock, Zap } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import type { Row } from "@/lib/api";
+import { cn } from "@/lib/utils";
 
 // ItemState says whether open work can start. Most of it waits for something,
 // so that is said quietly.
@@ -22,6 +23,17 @@ export function ItemState({ row }: { row: Row }) {
   );
 }
 
+const TAG = "block h-4.5 max-w-full min-w-0 truncate rounded-lg px-1.5 py-0 text-[0.6875rem] leading-4 font-normal";
+
+export function ComponentTag({ row }: { row: Row }) {
+  if (!row.component) return null;
+  return (
+    <Badge variant="secondary" title={`Component ${row.component}`} className={cn(TAG, "shrink")}>
+      {row.component}
+    </Badge>
+  );
+}
+
 export function LabelTags({ row }: { row: Row }) {
   return (
     <>
@@ -30,13 +42,9 @@ export function LabelTags({ row }: { row: Row }) {
           blocker
         </Badge>
       )}
-      {row.component && (
-        <Badge variant="secondary" title={`Component ${row.component}`} className="h-4.5 rounded-lg px-1.5 text-[0.6875rem] font-normal">
-          {row.component}
-        </Badge>
-      )}
+      <ComponentTag row={row} />
       {(row.labels ?? []).map((l) => (
-        <Badge key={l} variant="outline" className="h-4.5 rounded-lg px-1.5 text-[0.6875rem] font-normal">
+        <Badge key={l} variant="outline" title={l} className={TAG}>
           {l}
         </Badge>
       ))}

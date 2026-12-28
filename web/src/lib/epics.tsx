@@ -1,6 +1,7 @@
 import { createContext, useContext, type ReactNode } from "react";
 import { Zap } from "lucide-react";
 import type { EpicSummary } from "@/lib/api";
+import { itemLink } from "@/lib/route";
 import { cn } from "@/lib/utils";
 
 // An epic is shown by its title and a colour of its own. The colour comes
@@ -28,19 +29,23 @@ export function EpicIcon({ id, className }: { id: string; className?: string }) 
   );
 }
 
-// EpicTag names an epic on something that belongs to it.
-export function EpicTag({ id, className }: { id: string; className?: string }) {
+// EpicTag names an epic on something that belongs to it, and opens it. The
+// keyboard gets there through the item, so a board is not twice as many stops.
+export function EpicTag({ id, onOpen, className }: { id: string; onOpen: (id: string) => void; className?: string }) {
   const title = useEpicTitle()(id);
   return (
-    <span
-      title={title}
+    <a
+      {...itemLink(id, onOpen)}
+      tabIndex={-1}
+      draggable={false}
+      title={`Epic: ${title}`}
       data-hue={epicHue(id)}
       className={cn(
-        "inline-block max-w-full truncate rounded-lg bg-(--epic)/14 px-1.5 align-middle text-[0.6875rem] leading-4.5 font-semibold text-[color-mix(in_oklch,var(--epic),var(--foreground)_35%)]",
+        "inline-block max-w-full truncate rounded-lg bg-(--epic)/14 px-1.5 align-middle text-[0.6875rem] leading-4.5 font-semibold hover:underline text-[color-mix(in_oklch,var(--epic),var(--foreground)_35%)]",
         className,
       )}
     >
       {title}
-    </span>
+    </a>
   );
 }

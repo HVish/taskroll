@@ -4,7 +4,9 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import type { Width } from "@/lib/prefs";
-import { hrefOf, type Go, type Route } from "@/lib/route";
+import { ALL } from "@/lib/api";
+import { boardOf, routeLink, type Route } from "@/lib/route";
+import { Crumb } from "./Crumb";
 import { ItemView, type ItemProps } from "./ItemView";
 import { ResizeHandle } from "./ResizeHandle";
 
@@ -97,20 +99,18 @@ export function ItemPanel({ width, onClose, onFrame, wide, ...props }: FrameProp
   );
 }
 
-export function ItemPage({ back, go, onFrame, wide, ...props }: FrameProps & { back: Route; go: Go }) {
+export function ItemPage({ back, onFrame, wide, ...props }: FrameProps & { back: Route }) {
   return (
     <div className="mx-auto flex min-h-0 w-full max-w-7xl flex-1 flex-col pt-3">
-      <a
-        href={hrefOf(back)}
-        className="mx-5 self-start text-xs text-muted-foreground hover:underline sm:mx-7"
-        onClick={(e) => {
-          if (e.metaKey || e.ctrlKey || e.shiftKey) return;
-          e.preventDefault();
-          go(back);
-        }}
-      >
-        Projects{(props.meta?.name || !props.meta?.hosted) && ` / ${props.meta?.name || "taskroll"}`}
-      </a>
+      <nav aria-label="Breadcrumb" className="mx-5 text-xs text-muted-foreground sm:mx-7">
+        <Crumb {...routeLink(boardOf(props.meta?.hosted ? ALL : ""), props.go)}>Projects</Crumb>
+        {(props.meta?.name || !props.meta?.hosted) && (
+          <>
+            {" / "}
+            <Crumb {...routeLink(back, props.go)}>{props.meta?.name || "taskroll"}</Crumb>
+          </>
+        )}
+      </nav>
       <ItemView {...props} placed controls={<Controls frame="page" wide={wide} onFrame={onFrame} />} heading={(title) => <h1 className="text-2xl leading-snug font-semibold tracking-tight">{title}</h1>} />
     </div>
   );

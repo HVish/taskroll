@@ -1,4 +1,4 @@
-import { Bug, Check, Lightbulb, type LucideIcon } from "lucide-react";
+import { Bug, Check, Lightbulb, Zap, type LucideIcon } from "lucide-react";
 import type { Status } from "@/lib/api";
 import { STATUS_NAMES } from "@/lib/status";
 import { cn } from "@/lib/utils";
@@ -22,6 +22,7 @@ export function StatusLozenge({ status, className }: { status: Status; className
 const TYPES: Record<string, [LucideIcon, string]> = {
   task: [Check, "bg-sky-600"],
   bug: [Bug, "bg-red-600"],
+  epic: [Zap, "bg-violet-600"],
 };
 
 export function TypeIcon({ type, className }: { type: string; className?: string }) {

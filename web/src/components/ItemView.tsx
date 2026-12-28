@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
-import { ArrowRightLeft, ChevronDown, ExternalLink, Link2 } from "lucide-react";
+import { ArrowRightLeft, ChevronDown, Columns3, ExternalLink, Link2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -8,8 +8,10 @@ import { ApiError, api, type Meta, type Row, type Status } from "@/lib/api";
 import { EpicIcon, EpicTitles, useEpicTitle } from "@/lib/epics";
 import { useProjectMeta } from "@/lib/meta";
 import { useWidth } from "@/lib/prefs";
-import { itemPath } from "@/lib/route";
+import { boardOf, epicBoard, itemLink, itemPageLink, itemPath, routeLink, type Go } from "@/lib/route";
 import { STATUS_NAMES } from "@/lib/status";
+import { ChildItems } from "./ChildItems";
+import { Crumb } from "./Crumb";
 import { ComponentField, DependsField, DescriptionField, EpicField, ItemIds, LabelsField, Reference, SizeField, TitleField } from "./fields";
 import { ItemState } from "./ItemBadges";
 import { Markdown } from "./Markdown";
@@ -29,9 +31,10 @@ export interface ItemProps {
   controls: ReactNode; // at the top right: how it is shown, and closing it
   onChanged: (msg: string) => void;
   onError: (msg: string) => void;
-  // The item goes by another id than the one asked for, or is an epic, which
-  // is shown as a board.
+  // The item goes by another id than the one asked for.
   onResolved: (row: Row) => void;
+  go: Go;
+  onCreateIn: (epic: Row, title: string) => void; // the whole form for a new item of an epic
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -74,13 +77,13 @@ export function ItemView({ heading, ...props }: ItemProps & { heading: (title: R
       live = false;
     };
   }, [id, version]);
-  const elsewhere = row !== null && (row.id !== id || row.type === "epic");
+  const elsewhere = row !== null && row.id !== id;
   useEffect(() => {
     if (row && elsewhere) onResolved(row);
   }, [row?.id, elsewhere, onResolved]);
   const meta = useProjectMeta(row?.project, props.meta, version);
 
-  if (!loaded || !row || row.type === "epic") {
+  if (!loaded || !row) {
     return (
       <div className="p-5">
         <div className="flex justify-end">{props.controls}</div>
@@ -96,7 +99,7 @@ export function ItemView({ heading, ...props }: ItemProps & { heading: (title: R
   );
 }
 
-function Loaded({ row, setRow, meta, heading, placed, controls, onOpen, onChanged, onError }: ItemProps & { row: Row; setRow: (r: Row) => void; heading: (title: ReactNode) => ReactNode }) {
+function Loaded({ row, setRow, meta, heading, placed, controls, onOpen, onChanged, onError, go, onCreateIn }: ItemProps & { row: Row; setRow: (r: Row) => void; heading: (title: ReactNode) => ReactNode }) {
   const onRow = (r: Row, saved: boolean) => {
     setRow(r);
     if (saved) onChanged(`Saved ${r.id}`);
@@ -115,6 +118,7 @@ function Loaded({ row, setRow, meta, heading, placed, controls, onOpen, onChange
 
   const [moving, setMoving] = useState(false);
   const task = row.type === "task" || row.type === "bug";
+  const epic = row.type === "epic"; // which has no status, size or dependencies of its own
   const project = meta?.hosted ? (meta.name ?? row.project) : undefined;
   const epicTitle = useEpicTitle();
   const details = useWidth("details", 340, 260, 560);
@@ -123,23 +127,29 @@ function Loaded({ row, setRow, meta, heading, placed, controls, onOpen, onChange
   return (
     // The first line stays while the rest scrolls, so closing is in reach.
     <div data-item className="@container flex min-h-0 flex-1 flex-col">
-      <div className="flex min-w-0 shrink-0 items-center gap-1.5 px-5 pt-4 pb-2 text-sm sm:px-7 text-muted-foreground">
+      <nav aria-label="Breadcrumb" className="flex min-w-0 shrink-0 items-center gap-1.5 px-5 pt-4 pb-2 text-sm text-muted-foreground sm:px-7">
         {project && !placed && (
           <>
-            <ProjectIcon name={project} className="size-4.5 rounded-md text-[0.625rem]" />
-            <span className="truncate max-sm:hidden">{project}</span>
+            <Crumb {...routeLink(boardOf(row.project ?? ""), go)} title={`Board of ${project}`} aria-label={project} className="flex min-w-0 items-center gap-1.5">
+              <ProjectIcon name={project} className="size-4.5 rounded-md text-[0.625rem]" />
+              <span className="truncate max-sm:hidden">{project}</span>
+            </Crumb>
             <span aria-hidden>/</span>
           </>
         )}
         {row.epic && (
           <>
-            <EpicIcon id={row.epic} />
-            <span className="truncate">{epicTitle(row.epic)}</span>
+            <Crumb {...itemLink(row.epic, onOpen)} title="Open the epic" className="flex min-w-0 items-center gap-1.5">
+              <EpicIcon id={row.epic} />
+              <span className="truncate">{epicTitle(row.epic)}</span>
+            </Crumb>
             <span aria-hidden>/</span>
           </>
         )}
-        <TypeIcon type={row.type} />
-        <span className="mr-1 shrink-0">{row.id}</span>
+        {epic ? <EpicIcon id={row.id} /> : <TypeIcon type={row.type} />}
+        <Crumb {...itemPageLink(row.id, go)} title="Open on a page of its own" className="mr-1 shrink-0">
+          {row.id}
+        </Crumb>
         <Button variant="ghost" size="icon-xs" onClick={() => void copyLink()} aria-label="Copy link to this item" title="Copy link">
           <Link2 />
         </Button>
@@ -151,14 +161,22 @@ function Loaded({ row, setRow, meta, heading, placed, controls, onOpen, onChange
           </Button>
         )}
         <span className="-my-1 -mr-2 ml-auto flex shrink-0 items-center">{controls}</span>
-      </div>
+      </nav>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <header className="px-5 pb-3 sm:px-7">{heading(<TitleField row={row} onRow={onRow} />)}</header>
 
         <div style={{ "--details": `${details.px}px` } as CSSProperties} className="grid grid-cols-1 gap-7 px-5 pt-2 pb-8 sm:px-7 @2xl:grid-cols-[minmax(0,1fr)_min(var(--details),50%)] @2xl:gap-10">
           <aside aria-label="Details" className="relative grid content-start gap-3 text-sm @2xl:order-last">
             <ResizeHandle label="Details width" width={details} side="left" className="-left-6.5 hidden @2xl:flex" />
-            <StatusField row={row} statuses={meta?.statuses ?? []} setRow={setRow} onChanged={onChanged} onError={onError} />
+            {epic ? (
+              <Button variant="outline" className="justify-self-start" asChild>
+                <a {...routeLink(epicBoard(meta?.hosted ? (row.project ?? "") : "", row.id), go)}>
+                  <Columns3 data-icon="inline-start" /> Show on board
+                </a>
+              </Button>
+            ) : (
+              <StatusField row={row} statuses={meta?.statuses ?? []} setRow={setRow} onChanged={onChanged} onError={onError} />
+            )}
             <div className="rounded-2xl border">
               <h3 className="border-b px-4 py-2.5 font-semibold">Details</h3>
               <dl className="px-4 py-3 grid grid-cols-[5.5rem_minmax(0,1fr)] items-start gap-x-3 gap-y-0.5">
@@ -186,14 +204,14 @@ function Loaded({ row, setRow, meta, heading, placed, controls, onOpen, onChange
                   </Field>
                 )}
                 <Field label="Type">{row.type}</Field>
-                {meta && (
+                {meta && !epic && (
                   <Field label="Size">
                     <SizeField row={row} meta={meta} onRow={onRow} />
                   </Field>
                 )}
                 {meta && row.epic && (
                   <Field label="Epic">
-                    <EpicField row={row} meta={meta} onRow={onRow} />
+                    <EpicField row={row} meta={meta} onRow={onRow} onOpen={onOpen} />
                   </Field>
                 )}
                 {meta && task && (meta.hosted || meta.project) && (
@@ -201,7 +219,7 @@ function Loaded({ row, setRow, meta, heading, placed, controls, onOpen, onChange
                     <ComponentField row={row} meta={meta} onRow={onRow} />
                   </Field>
                 )}
-                {meta && (
+                {meta && !epic && (
                   <Field label="Labels">
                     <LabelsField row={row} meta={meta} onRow={onRow} />
                   </Field>
@@ -211,9 +229,11 @@ function Loaded({ row, setRow, meta, heading, placed, controls, onOpen, onChange
                     {v}
                   </Field>
                 ))}
-                <Field label="Depends on">
-                  <DependsField row={row} onRow={onRow} onOpen={onOpen} onError={onError} />
-                </Field>
+                {!epic && (
+                  <Field label="Depends on">
+                    <DependsField row={row} onRow={onRow} onOpen={onOpen} onError={onError} />
+                  </Field>
+                )}
                 {(row.blocked_by?.length ?? 0) > 0 && (
                   <Field label="Blocked by">
                     <ItemIds ids={row.blocked_by!} onOpen={onOpen} />
@@ -250,6 +270,8 @@ function Loaded({ row, setRow, meta, heading, placed, controls, onOpen, onChange
 
           <div className="grid min-w-0 grid-cols-1 content-start gap-6">
             <DescriptionField row={row} onRow={onRow} />
+            {row.outro?.trim() && <Markdown text={row.outro} />}
+            {epic && meta && <ChildItems epic={row} meta={meta} setEpic={setRow} onOpen={onOpen} onCreate={(title) => onCreateIn(row, title)} onChanged={onChanged} onError={onError} />}
             <Comments row={row} actor={meta?.actor ?? "?"} setRow={setRow} onChanged={onChanged} onError={onError} />
           </div>
         </div>

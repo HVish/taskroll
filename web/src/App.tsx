@@ -4,7 +4,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ALL, ApiError, api, type Meta, type Row, type Status } from "@/lib/api";
 import { EpicTitles } from "@/lib/epics";
 import { readPref, useChoice, useWidth, writePref } from "@/lib/prefs";
-import { NO_FILTERS, boardOf, isAll, useRoute, type Go, type View } from "@/lib/route";
+import { boardOf, isAll, useRoute, type Go, type View } from "@/lib/route";
 import { STATUS_NAMES, recentlyDone } from "@/lib/status";
 import { cn } from "@/lib/utils";
 import { AppSidebar } from "@/components/AppSidebar";
@@ -39,7 +39,8 @@ export function App() {
   const [meta, setMeta] = useState<Meta | null>(null);
   const [rows, setRows] = useState<Row[] | null>(null);
   const [version, setVersion] = useState(0);
-  const [creating, setCreating] = useState(false);
+  // The form for a new task is open, perhaps from an epic it is to be in.
+  const [creating, setCreating] = useState<{ epic?: Row; title?: string } | null>(null);
   const [newProject, setNewProject] = useState(false);
   const [newEpic, setNewEpic] = useState(false);
   const [noProject, setNoProject] = useState(""); // why the one in the address is not shown
@@ -56,15 +57,15 @@ export function App() {
     return true;
   });
   const { view, item: itemId } = route;
-  // The project shown: the address's, that of the item on a page of its own,
-  // or the one shown last. It stays "" in a repository's own tracker.
+  // The project shown: that of the item on a page of its own, the address's, or
+  // the one shown last. It stays "" in a repository's own tracker.
   const [last, setLast] = useState(() => readPref("project") ?? "");
   const projects = meta?.projects ?? [];
   const hosted = meta?.hosted ?? false;
   // On a server an id in an address is typed in any case; the forms compare it.
   const filters = useMemo(() => (hosted ? { ...route.filters, epic: route.filters.epic.toUpperCase() } : route.filters), [hosted, route.filters]);
   const itsProject = view === "item" ? projects.find((p) => itemId?.toUpperCase().startsWith(p.key + "-"))?.key : undefined;
-  const project = route.project || (hosted ? (itsProject ?? last) : "");
+  const project = itsProject || route.project || (hosted ? last : "");
   const loadedMeta = meta !== null;
   const [searching, setSearching] = useState(false);
   const [sidebar, setSidebar] = useChoice("sidebar", ["open", "closed"], "open");
@@ -190,15 +191,9 @@ export function App() {
   // on the other item's page.
   const openItem = useCallback((id: string) => go({ item: id }), [go]);
 
-  // An item asked for by a former id goes on under its own, and an epic is a
-  // board of its tasks. Neither leaves anything behind that is being written.
-  const onResolved = useCallback(
-    (row: Row) => {
-      if (row.type !== "epic") navigate({ item: row.id }, true);
-      else if (loadedMeta) navigate({ ...boardOf(hosted ? (row.project ?? "") : ""), filters: { ...NO_FILTERS, epic: row.id, all: true } }, true);
-    },
-    [navigate, hosted, loadedMeta],
-  );
+  // An item asked for by a former id goes on under its own. That leaves nothing
+  // behind that is being written.
+  const onResolved = useCallback((row: Row) => navigate({ item: row.id }, true), [navigate]);
 
   const boardRows =
     rows && view === "board" ? rows.filter((r) => (r.status !== "dropped" || filters.status === "dropped") && (filters.all || r.status !== "done" || recentlyDone(r.done, r.closed_at))) : rows;
@@ -224,6 +219,8 @@ export function App() {
       reload();
     },
     onError,
+    go,
+    onCreateIn: (epic: Row, title: string) => setCreating({ epic, title }),
     wide,
     onFrame: changeFrame,
   };
@@ -244,9 +241,9 @@ export function App() {
         style={{ "--sidebar-width": `${sidebarWidth.px}px` } as CSSProperties}
         className="h-dvh min-h-0 flex-col"
       >
-        <TopBar meta={meta} canCreate={meta !== null && (!hosted || projects.length > 0)} onSearch={() => setSearching(true)} onCreate={() => setCreating(true)} onError={onError} />
+        <TopBar meta={meta} canCreate={meta !== null && (!hosted || projects.length > 0)} onSearch={() => setSearching(true)} onCreate={() => setCreating({})} onError={onError} />
         <div className="flex min-h-0 flex-1">
-          <AppSidebar meta={current} hosted={hosted} projects={projects} current={project} route={route} go={go} width={sidebarWidth} onNewProject={() => setNewProject(true)} onNewEpic={() => setNewEpic(true)} />
+          <AppSidebar meta={current} hosted={hosted} projects={projects} current={project} route={route} go={go} width={sidebarWidth} onNewProject={() => setNewProject(true)} onNewEpic={() => setNewEpic(true)} onOpen={openItem} />
           <SidebarInset className="min-h-0 min-w-0">
             {view !== "item" && !nothing && (
               <ProjectHeader
@@ -265,7 +262,7 @@ export function App() {
             )}
 
             {view === "item" && itemId ? (
-              <ItemPage {...itemProps} id={itemId} back={boardOf(project)} go={go} />
+              <ItemPage {...itemProps} id={itemId} back={boardOf(project)} />
             ) : nothing ? (
               <div className="m-auto grid max-w-sm justify-items-center gap-3 p-6 text-center">
                 <h1 className="text-lg font-semibold first-letter:uppercase">{noProject || "No projects yet"}</h1>
@@ -281,7 +278,7 @@ export function App() {
             ) : (
               <div className="flex min-h-0 flex-1 flex-col gap-4 px-4 pt-4 pb-4 sm:px-6">
                 {view === "epics" ? (
-                  <EpicsView key={project} project={project} projects={several} hosted={hosted} version={version} go={go} onNewEpic={() => setNewEpic(true)} onChanged={itemProps.onChanged} onOpen={openItem} onError={onError} />
+                  <EpicsView key={project} project={project} projects={several} hosted={hosted} version={version} go={go} onNewEpic={() => setNewEpic(true)} onOpen={openItem} onError={onError} />
                 ) : (
                   <>
                     {current && <FilterBar meta={current} filters={filters} count={boardRows?.length} onChange={(f, replace) => go({ filters: f }, replace)} />}
@@ -304,7 +301,7 @@ export function App() {
                         hiddenDone={hiddenDone}
                         onShowAllDone={() => go({ filters: { ...filters, all: true } })}
                         onOpen={openItem}
-                        onCreate={() => setCreating(true)}
+                        onCreate={() => setCreating({})}
                         onMove={(row, status) => void move(row, status)}
                       />
                     ) : (
@@ -347,17 +344,18 @@ export function App() {
 
         {meta && (
           <NewTaskDialog
-            open={creating}
+            open={creating !== null}
             meta={meta}
             version={version}
-            defaultProject={createIn}
-            defaultEpic={filters.epic}
-            onOpenChange={setCreating}
+            defaultProject={(hosted && creating?.epic?.project) || createIn}
+            defaultEpic={creating?.epic?.id ?? filters.epic}
+            defaultTitle={creating?.title}
+            onOpenChange={(o) => !o && setCreating(null)}
             onCreated={(row) => {
-              setCreating(false);
+              setCreating(null);
               say(`Added ${row.id}`);
               reload();
-              openItem(row.id);
+              if (!creating?.epic) openItem(row.id); // else it is in the list there
             }}
             onEpicCreated={onEpicCreated}
           />
