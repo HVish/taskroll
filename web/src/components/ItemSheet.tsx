@@ -144,7 +144,7 @@ export function ItemSheet({ id, statuses, fieldLabels, version, onOpen, onClose,
                 <Button variant="ghost" size="icon-xs" onClick={copyLink} aria-label="Copy link to this item" title="Copy link">
                   <Link2 />
                 </Button>
-                {row.url && (
+                {row.url && !row.url.startsWith(window.location.origin + "/") && (
                   <Button variant="ghost" size="icon-xs" asChild>
                     <a href={row.url} target="_blank" rel="noopener noreferrer" aria-label="Open in the repository" title="Open in the repository">
                       <ExternalLink />

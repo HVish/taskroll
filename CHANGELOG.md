@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+Format 1.2, record schema 1. A tracker kept in its repository is unchanged. A repository that names a server needs this release on every machine: earlier ones stop on its `.taskroll.json` with an unknown `server` key.
+
+- `taskroll server` hosts a tracker for several people and machines: the board with OpenID Connect sign-in for the accounts listed, access tokens for the commands, a link per item (`/PAY-001`) and a log of every change. See "Hosting a tracker" in the README.
+- `"server"` in `.taskroll.json`, written by `init --server`, says the tracker is on a server. The commands then run there, with the same flags and output. `login` and `logout` keep and forget its access token.
+- `Dockerfile` builds the server as an image.
+- Built with Go 1.26.12, which fixes GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http`.
+- Go API: `Config.Server`, `ServerURL`, `InitServer` and `Project.Link`. A host that reads `Config.Dir` itself must expect it to be empty when `Server` is set.
+
 ## v0.4.0 (2026-12-05)
 
 Format 1.2, record schema 1. Built with Go 1.26.11, which fixes two vulnerabilities reachable from `serve`, so upgrade every machine that runs it. `init` now starts a tracker at format 1.2. Existing trackers stay at their format until someone runs `taskroll upgrade`. A tracker that sets `name` must be format 1.2: v0.1.2 to v0.3.1 read it with a warning and show the plain title, and v0.1.0 and v0.1.1 cannot read it.

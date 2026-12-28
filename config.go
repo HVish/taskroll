@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,7 +21,11 @@ const DefaultDir = "docs/tasks"
 // Config is the committed, per-repository tracker configuration.
 type Config struct {
 	// Dir is the tracker directory, relative to the repository root.
-	Dir string `json:"dir"`
+	Dir string `json:"dir,omitempty"`
+	// Server is the taskroll server that holds the tracker instead of the
+	// repository. A tracker has one home: a config names a dir or a server,
+	// never both.
+	Server string `json:"server,omitempty"`
 }
 
 // ErrNoConfig means no ConfigFile was found above the start directory.
@@ -55,11 +61,62 @@ func FindConfig(start string) (root string, cfg Config, err error) {
 }
 
 func (c Config) validate() error {
+	if c.Server != "" {
+		if c.Dir != "" {
+			return errors.New("give dir or server, not both: a tracker has one home")
+		}
+		_, err := ServerURL(c.Server)
+		return err
+	}
 	d := filepath.ToSlash(filepath.Clean(c.Dir))
 	if c.Dir == "" || filepath.IsAbs(c.Dir) || d == "." || strings.HasPrefix(d, "../") || d == ".." {
 		return fmt.Errorf("dir %q must be a path inside the repository, e.g. %s", c.Dir, DefaultDir)
 	}
 	return nil
+}
+
+// ServerURL checks the address of a taskroll server and returns it as an
+// origin: https, or http on the loopback interface, and nothing after the
+// port. Tokens and tasks travel to it, so nothing else is accepted.
+func ServerURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("server %q: %w", raw, err)
+	}
+	loopback := u.Hostname() == "localhost"
+	if ip := net.ParseIP(u.Hostname()); ip != nil {
+		loopback = ip.IsLoopback()
+	}
+	switch {
+	case u.Hostname() == "" || u.User != nil || strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "":
+		return "", fmt.Errorf("server %q must be an address like https://tasks.example.com, with nothing after it", raw)
+	case u.Scheme != "https" && (u.Scheme != "http" || !loopback):
+		return "", fmt.Errorf("server %q must use https", raw)
+	}
+	// A browser leaves the scheme's own port out of Host and Origin.
+	host := strings.ToLower(u.Host)
+	if (u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "http" && u.Port() == "80") {
+		host = host[:strings.LastIndex(host, ":")]
+	}
+	return u.Scheme + "://" + host, nil
+}
+
+// InitServer writes a config at root that names the server holding the
+// tracker. It refuses to overwrite an existing config.
+func InitServer(root, server string) error {
+	origin, err := ServerURL(server)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(root, ConfigFile)
+	if _, err := os.Stat(path); err == nil {
+		return fmt.Errorf("%s already exists", path)
+	}
+	raw, err := json.MarshalIndent(Config{Server: origin}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return WriteFileAtomic(path, append(raw, '\n'))
 }
 
 // Init writes the config at root and creates the tracker directory with its

@@ -8,6 +8,7 @@ import { api, type Filters, type Meta, type Row, type Status } from "@/lib/api";
 import { useItemRoute } from "@/lib/route";
 import { STATUS_NAMES, recentlyDone } from "@/lib/status";
 import { cn } from "@/lib/utils";
+import { AccountMenu } from "@/components/AccountMenu";
 import { Board } from "@/components/Board";
 import { FilterBar } from "@/components/FilterBar";
 import { ItemSheet } from "@/components/ItemSheet";
@@ -117,7 +118,7 @@ export function App() {
         <div className="flex items-baseline gap-2">
           <span className="text-base font-semibold tracking-tight">taskroll</span>
           {meta?.name && <span className="max-w-[16rem] truncate text-sm font-medium">{meta.name}</span>}
-          {meta && <span className="hidden text-xs text-muted-foreground sm:inline">as {meta.actor}</span>}
+          {meta && !meta.hosted && <span className="hidden text-xs text-muted-foreground sm:inline">as {meta.actor}</span>}
         </div>
         <Tabs value={view} onValueChange={changeView}>
           <TabsList>
@@ -143,6 +144,7 @@ export function App() {
         <Button className="ml-auto sm:ml-0" onClick={() => setCreating(true)} disabled={!meta}>
           <Plus data-icon="inline-start" /> New task
         </Button>
+        {meta?.hosted && <AccountMenu actor={meta.actor} onError={(msg) => say(msg, true)} />}
       </header>
 
       <main className="flex min-h-0 flex-1 flex-col gap-4 px-4 py-4 sm:px-6">

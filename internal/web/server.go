@@ -1,7 +1,8 @@
-// Package web is the tracker's local web UI: a board and a list over the
-// same records the CLI writes, for one person on their own machine.
+// Package web is the tracker's web UI: a board and a list over the same
+// records the CLI writes. Server is the local one, for one person on their own
+// machine; Hosted serves the same UI to several people (see hosted.go).
 //
-// It is a server on the loopback interface that can change files in a
+// The local one is a server on the loopback interface that can change files in a
 // repository, so every web page the person visits can try to reach it. The
 // defences are layered, and each one alone stops a class of attack:
 //
@@ -25,6 +26,7 @@
 package web
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"embed"
@@ -74,6 +76,30 @@ type Server struct {
 	Actor string
 	token string
 	host  string // the Host every request must name, e.g. 127.0.0.1:7788
+	// changed is told of every write asked for; nil on the local server.
+	changed func(actor string, args []string, err error)
+}
+
+// session is who a request comes from, and the token its writes must carry.
+type session struct {
+	account, actor, csrf string
+}
+
+type sessionKey struct{}
+
+func withSession(r *http.Request, s session) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), sessionKey{}, s))
+}
+
+func who(r *http.Request) session {
+	s, _ := r.Context().Value(sessionKey{}).(session)
+	return s
+}
+
+func (s *Server) note(r *http.Request, err error, args ...string) {
+	if s.changed != nil {
+		s.changed(who(r).actor, args, err)
+	}
 }
 
 // New makes a server with a fresh session token.
@@ -114,6 +140,12 @@ func (s *Server) Serve(ln net.Listener) error {
 // Handler is the whole application, behind the guards.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	s.routes(mux)
+	return s.guard(mux)
+}
+
+// routes are the UI and its API, which both servers answer.
+func (s *Server) routes(mux *http.ServeMux) {
 	files, _ := fs.Sub(dist, "dist")
 	assets := http.FileServerFS(files)
 	mux.HandleFunc("GET /assets/", func(w http.ResponseWriter, r *http.Request) {
@@ -129,21 +161,23 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/items/{id}/status", s.setStatus)
 	mux.HandleFunc("POST /api/items/{id}/comments", s.comment)
 	mux.HandleFunc("POST /api/tasks", s.addTask)
-	return s.guard(mux)
+}
+
+// secure sets the headers every response carries.
+func secure(h http.Header) {
+	h.Set("Content-Security-Policy", fmt.Sprintf(csp, ""))
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Cache-Control", "no-store")
+	h.Set("Cross-Origin-Opener-Policy", "same-origin")
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
 }
 
 // guard applies the checks every request passes before any handler runs.
 func (s *Server) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h := w.Header()
-		h.Set("Content-Security-Policy", fmt.Sprintf(csp, ""))
-		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("X-Frame-Options", "DENY")
-		h.Set("Referrer-Policy", "no-referrer")
-		h.Set("Cache-Control", "no-store")
-		h.Set("Cross-Origin-Opener-Policy", "same-origin")
-		h.Set("Cross-Origin-Resource-Policy", "same-origin")
-
+		secure(w.Header())
 		if r.Host != s.host {
 			http.Error(w, "wrong host", http.StatusMisdirectedRequest)
 			return
@@ -180,16 +214,19 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, withSession(r, session{actor: s.Actor, csrf: s.token}))
 	})
 }
 
 // noSessionPage answers a person who follows a link to the board, or to an
 // item, without the session the printed URL starts: a stale tab, a link from
 // a doc, a server restarted since. It names no item and carries no data.
-const noSessionPage = `<!doctype html>
+const noSessionText = `<p>The local board only opens through the link <code>taskroll serve</code> prints, which carries a one-time token. Each run prints a new one.</p>
+<p>Run <code>taskroll serve</code> in the repository and open the link it prints. To link to an item from a document, set <code>browse_url</code> in the tracker's settings and use the link <code>taskroll show</code> prints.</p>`
+
+const noticePage = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>taskroll: open the printed link</title>
+<title>taskroll: %s</title>
 <style nonce="%s">
 :root{color-scheme:light dark;--fg:#171717;--muted:#525252;--bg:#fafafa;--card:#fff;--line:#e5e5e5}
 @media (prefers-color-scheme:dark){:root{--fg:#f5f5f5;--muted:#a3a3a3;--bg:#0a0a0a;--card:#171717;--line:#262626}}
@@ -198,23 +235,28 @@ main{max-width:34rem;background:var(--card);border:1px solid var(--line);border-
 h1{font-size:18px;margin:0 0 8px}p{margin:8px 0;color:var(--muted)}
 code{font:13px ui-monospace,monospace;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:2px 6px;color:var(--fg)}
 </style></head><body><main>
-<h1>This taskroll session has ended, or has not started</h1>
-<p>The local board only opens through the link <code>taskroll serve</code> prints, which carries a one-time token. Each run prints a new one.</p>
-<p>Run <code>taskroll serve</code> in the repository and open the link it prints. To link to an item from a document, set <code>browse_url</code> in the tracker's settings and use the link <code>taskroll show</code> prints.</p>
+<h1>%s</h1>
+%s
 </main></body></html>
 `
 
 func noSession(w http.ResponseWriter) {
+	notice(w, http.StatusForbidden, "This taskroll session has ended, or has not started", noSessionText)
+}
+
+// notice answers with a page of its own, outside the application. body is
+// HTML, so whatever it quotes must be escaped by the caller.
+func notice(w http.ResponseWriter, status int, title, body string) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
-		http.Error(w, "forbidden: open the URL the serve command printed", http.StatusForbidden)
+		http.Error(w, title, status)
 		return
 	}
 	nonce := base64.StdEncoding.EncodeToString(b)
 	w.Header().Set("Content-Security-Policy", fmt.Sprintf(csp, " 'nonce-"+nonce+"'"))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusForbidden)
-	_, _ = fmt.Fprintf(w, noSessionPage, nonce)
+	w.WriteHeader(status)
+	_, _ = fmt.Fprintf(w, noticePage, html.EscapeString(title), nonce, html.EscapeString(title), body)
 }
 
 // isPage reports whether a path is one the application shell answers, so a
@@ -241,7 +283,7 @@ func Title(name string) string {
 // reads, never through inline script. The title is the project's from the
 // first paint; a tracker that does not read leaves it plain, and the UI
 // reports why.
-func (s *Server) page(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 	raw, err := dist.ReadFile("dist/index.html")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -257,7 +299,7 @@ func (s *Server) page(w http.ResponseWriter, _ *http.Request) {
 	if p, err := s.Open(); err == nil {
 		title = Title(p.Settings.Name)
 	}
-	page := strings.NewReplacer("{{TOKEN}}", s.token, "{{NONCE}}", nonce, "{{TITLE}}", html.EscapeString(title)).Replace(string(raw))
+	page := strings.NewReplacer("{{TOKEN}}", who(r).csrf, "{{NONCE}}", nonce, "{{TITLE}}", html.EscapeString(title)).Replace(string(raw))
 	w.Header().Set("Content-Security-Policy", fmt.Sprintf(csp, " 'nonce-"+nonce+"'"))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte(page))
@@ -285,6 +327,7 @@ func decode(r *http.Request, v any) error {
 type Meta struct {
 	Name     string                 `json:"name,omitempty"` // the project's, from the settings
 	Actor    string                 `json:"actor"`
+	Hosted   bool                   `json:"hosted,omitempty"` // a shared server: it has sign-out and access tokens
 	Statuses []string               `json:"statuses"`
 	Sizes    []string               `json:"sizes"`
 	Types    []string               `json:"types"`
@@ -295,13 +338,13 @@ type Meta struct {
 	Series   map[string][]string    `json:"series"` // epic id -> id prefixes its tasks use
 }
 
-func (s *Server) meta(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
 	p, x, err := s.index()
 	if err != nil {
 		fail(w, http.StatusInternalServerError, err)
 		return
 	}
-	m := Meta{Name: p.Settings.Name, Actor: s.Actor, Statuses: taskroll.Statuses, Fields: p.Settings.Epic.Fields, Markers: p.Settings.Epic.Markers, Series: map[string][]string{}}
+	m := Meta{Name: p.Settings.Name, Actor: who(r).actor, Hosted: s.changed != nil, Statuses: taskroll.Statuses, Fields: p.Settings.Epic.Fields, Markers: p.Settings.Epic.Markers, Series: map[string][]string{}}
 	for _, z := range p.Settings.Sizes {
 		m.Sizes = append(m.Sizes, z.Name)
 	}
@@ -449,7 +492,8 @@ func (s *Server) setStatus(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, err)
 		return
 	}
-	it, err := p.Store(s.Actor).SetStatus(r.PathValue("id"), req.Status, req.On)
+	it, err := p.Store(who(r).actor).SetStatus(r.PathValue("id"), req.Status, req.On)
+	s.note(r, err, "status", r.PathValue("id"), req.Status, "--on="+req.On)
 	s.writeResult(w, it, err)
 }
 
@@ -466,7 +510,8 @@ func (s *Server) comment(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, err)
 		return
 	}
-	it, err := p.Store(s.Actor).Comment(r.PathValue("id"), req.Body)
+	it, err := p.Store(who(r).actor).Comment(r.PathValue("id"), req.Body)
+	s.note(r, err, "comment", r.PathValue("id"), "--body="+req.Body)
 	s.writeResult(w, it, err)
 }
 
@@ -481,6 +526,7 @@ func (s *Server) addTask(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, err)
 		return
 	}
-	it, err := p.AddTask(s.Actor, req)
+	it, err := p.AddTask(who(r).actor, req)
+	s.note(r, err, "add", it.ID, "--epic="+req.Epic, "--title="+req.Title)
 	s.writeResult(w, it, err)
 }

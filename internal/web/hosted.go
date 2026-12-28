@@ -1,0 +1,496 @@
+package web
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+
+	"github.com/hvish/taskroll"
+)
+
+// Hosted serves one tracker to several people and their machines, behind a
+// proxy that adds HTTPS. Its defences, beside the headers and the escaping
+// it shares with the local server:
+//
+//   - A person signs in with an OpenID Connect provider (authorization code
+//     flow with PKCE, state and nonce), and gets in only if the provider's id
+//     for them is listed. The provider's own access token is dropped at once:
+//     with some providers it carries all of the person's rights.
+//   - The session is a random value in a __Host- cookie, kept in memory: it
+//     ends with the server, and no other site or subdomain can set it.
+//   - A write from the board carries the session's own second token in a
+//     header, and this server's Origin.
+//   - A command brings an access token in the Authorization header, and a
+//     cookie never works in its place, so no web page can send one. Only a
+//     token's hash is stored, and it stops working with its account.
+type Hosted struct {
+	*Server
+	cfg       HostedConfig
+	tokens    *tokenStore
+	audit     *auditLog
+	loopback  bool // plain http on this machine, for development and tests
+	mu        sync.Mutex
+	sessions  map[[32]byte]hostedSession
+	providers struct {
+		sync.Mutex
+		p *oidc.Provider
+	}
+	now func() time.Time
+}
+
+// HostedConfig is what a hosted server is started with.
+type HostedConfig struct {
+	URL          string // the origin people use, from taskroll.ServerURL
+	Issuer       string
+	ClientID     string
+	ClientSecret string
+	Accounts     []string // provider account ids ("sub") that get in
+	State        string   // directory for the tokens and the log of changes
+	Open         func() (*taskroll.Project, error)
+	// Run runs one command as actor and returns what it printed and whether
+	// it is one that changes the tracker.
+	Run func(actor string, args []string) (output string, write bool, err error)
+}
+
+// CallbackPath is the redirect address to register with the provider.
+const CallbackPath = "/login/callback"
+
+// CommandPath is where the command line sends its commands.
+const CommandPath = "/api/v1/command"
+
+// CommandRequest is one command, as typed after the program's name.
+type CommandRequest struct {
+	Args []string `json:"args"`
+}
+
+// CommandReply is what the command printed, and why it failed if it did.
+type CommandReply struct {
+	Output string `json:"output"`
+	Error  string `json:"error,omitempty"`
+}
+
+const (
+	maxCommand  = 1 << 20
+	sessionLife = 7 * 24 * time.Hour
+	loginLife   = 10 * time.Minute
+)
+
+type hostedSession struct {
+	session
+	expires time.Time
+}
+
+// ItemURL is an item's permanent link on the server at origin: the bare id
+// for a numbered one, /items/ for one named by a slug.
+func ItemURL(origin, id string) string {
+	if taskroll.Numbered(id) {
+		return origin + "/" + id
+	}
+	return origin + "/items/" + url.PathEscape(id)
+}
+
+// NewHosted checks the configuration and opens the state directory.
+func NewHosted(cfg HostedConfig) (*Hosted, error) {
+	u, err := url.Parse(cfg.URL)
+	if err != nil {
+		return nil, err
+	}
+	issuer, err := url.Parse(cfg.Issuer)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := taskroll.ServerURL(issuer.Scheme + "://" + issuer.Host); err != nil {
+		return nil, fmt.Errorf("issuer: %w", err)
+	}
+	if cfg.ClientID == "" || cfg.ClientSecret == "" {
+		return nil, errors.New("the client id and secret must not be empty")
+	}
+	if len(cfg.Accounts) == 0 || slices.Contains(cfg.Accounts, "") {
+		return nil, errors.New("give the id of every account that may sign in")
+	}
+	tokens, err := openTokens(cfg.State)
+	if err != nil {
+		return nil, err
+	}
+	audit, err := openAudit(cfg.State)
+	if err != nil {
+		return nil, err
+	}
+	h := &Hosted{
+		Server: &Server{Open: cfg.Open, host: u.Host}, cfg: cfg, tokens: tokens, audit: audit,
+		loopback: u.Scheme == "http", sessions: map[[32]byte]hostedSession{}, now: time.Now,
+	}
+	h.changed = func(actor string, args []string, err error) { audit.add(h.now(), actor, "board", args, err) }
+	return h, nil
+}
+
+// Serve runs until ctx ends, then lets the requests in progress finish.
+func (h *Hosted) Serve(ctx context.Context, ln net.Listener) error {
+	srv := &http.Server{
+		Handler:           h.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 << 10,
+	}
+	done := make(chan error, 1)
+	go func() {
+		<-ctx.Done()
+		grace, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		done <- srv.Shutdown(grace)
+	}()
+	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return <-done
+}
+
+// Handler is the whole hosted application, behind its guards.
+func (h *Hosted) Handler() http.Handler {
+	in := http.NewServeMux() // needs a session
+	h.routes(in)
+	in.HandleFunc("GET /api/tokens", h.listTokens)
+	in.HandleFunc("POST /api/tokens", h.createToken)
+	in.HandleFunc("POST /api/tokens/{id}/revoke", h.revokeToken)
+	in.HandleFunc("POST /api/logout", h.logout)
+	member := h.members(in)
+
+	mux := http.NewServeMux()
+	mux.Handle("/", member)
+	mux.Handle("GET /assets/", in) // the UI's code: public, and no data
+	mux.HandleFunc("GET /login", h.login)
+	mux.HandleFunc("GET "+CallbackPath, h.callback)
+	mux.HandleFunc("GET /signed-out", func(w http.ResponseWriter, _ *http.Request) {
+		notice(w, http.StatusOK, "You are signed out", `<p><a href="/">Sign in again</a></p>`)
+	})
+	mux.HandleFunc("POST "+CommandPath, h.command)
+	// The short link: /PAY-001 opens the item, whoever asks and whether or
+	// not it exists, so the redirect tells a stranger nothing.
+	mux.HandleFunc("GET /{id}", func(w http.ResponseWriter, r *http.Request) {
+		if id := r.PathValue("id"); taskroll.Numbered(id) {
+			http.Redirect(w, r, "/items/"+strings.ToUpper(id), http.StatusFound)
+			return
+		}
+		member.ServeHTTP(w, r)
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		secure(w.Header())
+		// The one answer a health check gets without naming the host.
+		if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
+			if _, err := h.Open(); err != nil {
+				log.Printf("health: %v", err)
+				http.Error(w, "unhealthy", http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write([]byte("ok\n"))
+			return
+		}
+		if !strings.EqualFold(r.Host, h.host) {
+			http.Error(w, "wrong host", http.StatusMisdirectedRequest)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// members admits a request with a live session, and a write only from this
+// server's own page.
+func (h *Hosted) members(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s, ok := h.sessionOf(r)
+		if !ok {
+			if r.Method == http.MethodGet && isPage(r.URL.Path) {
+				http.Redirect(w, r, "/login?to="+url.QueryEscape(r.URL.Path), http.StatusSeeOther)
+				return
+			}
+			fail(w, http.StatusUnauthorized, errors.New("your session has ended; reload the page to sign in again"))
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if !equal(r.Header.Get("X-Taskroll-Token"), s.csrf) || r.Header.Get("Origin") != h.cfg.URL {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+				http.Error(w, "json only", http.StatusUnsupportedMediaType)
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+		}
+		next.ServeHTTP(w, withSession(r, s))
+	})
+}
+
+func equal(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
+
+// secret is 256 random bits, as text that needs no quoting anywhere.
+func secret() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b) // never fails: crypto/rand ends the program instead
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// cookie makes one of the server's cookies. The __Host- prefix has browsers
+// refuse it unless this very host set it over HTTPS. SameSite is Lax, not
+// Strict, so that a link to an item from another site opens the item.
+func (h *Hosted) cookie(name, value string, life time.Duration) *http.Cookie {
+	c := &http.Cookie{Name: h.cookieName(name), Value: value, Path: "/", HttpOnly: true, Secure: !h.loopback, SameSite: http.SameSiteLaxMode, MaxAge: int(life.Seconds())}
+	if value == "" {
+		c.MaxAge = -1
+	}
+	return c
+}
+
+func (h *Hosted) cookieName(name string) string {
+	if h.loopback {
+		return "taskroll_" + name
+	}
+	return "__Host-taskroll_" + name
+}
+
+func (h *Hosted) sessionOf(r *http.Request) (session, bool) {
+	c, err := r.Cookie(h.cookieName("session"))
+	if err != nil {
+		return session{}, false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s, ok := h.sessions[sha256.Sum256([]byte(c.Value))]
+	if !ok || !h.now().Before(s.expires) {
+		return session{}, false
+	}
+	return s.session, true
+}
+
+func (h *Hosted) logout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(h.cookieName("session")); err == nil {
+		h.mu.Lock()
+		delete(h.sessions, sha256.Sum256([]byte(c.Value)))
+		h.mu.Unlock()
+	}
+	http.SetCookie(w, h.cookie("session", "", 0))
+	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+// attempt is one sign-in in progress. It travels in the browser's own
+// cookie, so the server keeps nothing for a stranger, and an answer from the
+// provider only counts in the browser that asked.
+type attempt struct {
+	State, Nonce, Verifier, To string
+}
+
+// provider discovers the identity provider on first use, so the server
+// starts, and tokens work, while the provider is down.
+func (h *Hosted) provider(ctx context.Context) (*oidc.Provider, *oauth2.Config, error) {
+	h.providers.Lock()
+	defer h.providers.Unlock()
+	if h.providers.p == nil {
+		p, err := oidc.NewProvider(ctx, h.cfg.Issuer)
+		if err != nil {
+			return nil, nil, err
+		}
+		h.providers.p = p
+	}
+	return h.providers.p, &oauth2.Config{
+		ClientID: h.cfg.ClientID, ClientSecret: h.cfg.ClientSecret, Endpoint: h.providers.p.Endpoint(),
+		RedirectURL: h.cfg.URL + CallbackPath, Scopes: []string{oidc.ScopeOpenID, "profile"},
+	}, nil
+}
+
+func withClient(ctx context.Context) context.Context {
+	return oidc.ClientContext(ctx, &http.Client{Timeout: 10 * time.Second})
+}
+
+func (h *Hosted) signInFailed(w http.ResponseWriter, status int, why string, err error) {
+	log.Printf("sign-in: %s: %v", why, err)
+	notice(w, status, "Sign-in did not work", "<p>"+html.EscapeString(why)+`</p><p><a href="/">Try again</a></p>`)
+}
+
+func (h *Hosted) login(w http.ResponseWriter, r *http.Request) {
+	_, conf, err := h.provider(withClient(r.Context()))
+	if err != nil {
+		h.signInFailed(w, http.StatusBadGateway, "The identity provider did not answer.", err)
+		return
+	}
+	a := attempt{State: secret(), Nonce: secret(), Verifier: oauth2.GenerateVerifier(), To: "/"}
+	if to := r.URL.Query().Get("to"); isPage(to) && len(to) < 200 {
+		a.To = to
+	}
+	raw, err := json.Marshal(a)
+	if err != nil {
+		h.signInFailed(w, http.StatusInternalServerError, "The server could not start the sign-in.", err)
+		return
+	}
+	http.SetCookie(w, h.cookie("login", base64.RawURLEncoding.EncodeToString(raw), loginLife))
+	http.Redirect(w, r, conf.AuthCodeURL(a.State, oidc.Nonce(a.Nonce), oauth2.S256ChallengeOption(a.Verifier)), http.StatusSeeOther)
+}
+
+func (h *Hosted) callback(w http.ResponseWriter, r *http.Request) {
+	var a attempt
+	c, err := r.Cookie(h.cookieName("login"))
+	if err == nil {
+		var raw []byte
+		if raw, err = base64.RawURLEncoding.DecodeString(c.Value); err == nil {
+			err = json.Unmarshal(raw, &a)
+		}
+	}
+	http.SetCookie(w, h.cookie("login", "", 0))
+	q := r.URL.Query()
+	if err != nil || a.State == "" || a.Nonce == "" || !equal(q.Get("state"), a.State) {
+		h.signInFailed(w, http.StatusBadRequest, "This sign-in was not started in this browser, or took too long.", err)
+		return
+	}
+	if e := q.Get("error"); e != "" {
+		h.signInFailed(w, http.StatusForbidden, "The identity provider refused the sign-in.", fmt.Errorf("%q", e))
+		return
+	}
+	ctx := withClient(r.Context())
+	p, conf, err := h.provider(ctx)
+	if err != nil {
+		h.signInFailed(w, http.StatusBadGateway, "The identity provider did not answer.", err)
+		return
+	}
+	account, name, err := h.identify(ctx, p, conf, q.Get("code"), a)
+	if err != nil {
+		h.signInFailed(w, http.StatusBadGateway, "The identity provider's answer could not be verified.", err)
+		return
+	}
+	if !slices.Contains(h.cfg.Accounts, account) {
+		log.Printf("sign-in: refused account %q (%q)", account, name)
+		notice(w, http.StatusForbidden, "This account has no access",
+			"<p>You are signed in to the identity provider as <code>"+html.EscapeString(name)+"</code>, account id <code>"+html.EscapeString(account)+"</code>. Whoever runs this server can add that id.</p>")
+		return
+	}
+	id := secret()
+	now := h.now()
+	h.mu.Lock()
+	for k, s := range h.sessions {
+		if !now.Before(s.expires) {
+			delete(h.sessions, k)
+		}
+	}
+	h.sessions[sha256.Sum256([]byte(id))] = hostedSession{session{account: account, actor: name, csrf: secret()}, now.Add(sessionLife)}
+	h.mu.Unlock()
+	h.audit.add(now, name, "board", []string{"sign-in"}, nil)
+	http.SetCookie(w, h.cookie("session", id, sessionLife))
+	to := "/"
+	if isPage(a.To) {
+		to = (&url.URL{Path: a.To}).EscapedPath()
+	}
+	http.Redirect(w, r, to, http.StatusSeeOther)
+}
+
+// identify trades the code for the ID token and returns the account it
+// names. The access token that comes with it goes no further than here.
+func (h *Hosted) identify(ctx context.Context, p *oidc.Provider, conf *oauth2.Config, code string, a attempt) (account, name string, err error) {
+	t, err := conf.Exchange(ctx, code, oauth2.VerifierOption(a.Verifier))
+	if err != nil {
+		return "", "", err
+	}
+	raw, ok := t.Extra("id_token").(string)
+	if !ok {
+		return "", "", errors.New("no id_token in the answer")
+	}
+	id, err := p.Verifier(&oidc.Config{ClientID: h.cfg.ClientID}).Verify(ctx, raw)
+	if err != nil {
+		return "", "", err
+	}
+	if !equal(id.Nonce, a.Nonce) {
+		return "", "", errors.New("the nonce is not the one sent")
+	}
+	var claims struct {
+		Username string `json:"preferred_username"`
+		Name     string `json:"name"`
+	}
+	if err := id.Claims(&claims); err != nil {
+		return "", "", err
+	}
+	for _, n := range []string{claims.Username, claims.Name, id.Subject} {
+		if n = strings.Join(strings.Fields(n), " "); n != "" {
+			return id.Subject, n, nil
+		}
+	}
+	return "", "", errors.New("the id_token names no account")
+}
+
+// command runs one command for the holder of an access token.
+func (h *Hosted) command(w http.ResponseWriter, r *http.Request) {
+	refuse := func(status int, why string) { writeJSON(w, status, CommandReply{Error: why}) }
+	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	t, known := h.tokens.use(raw, h.now())
+	if !ok || !known || !slices.Contains(h.cfg.Accounts, t.Account) {
+		refuse(http.StatusUnauthorized, "no valid access token")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxCommand)
+	var req CommandRequest
+	if err := decode(r, &req); err != nil {
+		refuse(http.StatusBadRequest, err.Error())
+		return
+	}
+	actor := t.User + " (" + t.Name + ")"
+	output, write, err := h.cfg.Run(actor, req.Args)
+	if write {
+		h.audit.add(h.now(), actor, "command", req.Args, err)
+	}
+	if err != nil {
+		writeJSON(w, http.StatusUnprocessableEntity, CommandReply{Output: output, Error: err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, CommandReply{Output: output})
+}
+
+func (h *Hosted) listTokens(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, h.tokens.of(who(r).account))
+}
+
+func (h *Hosted) createToken(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := decode(r, &req); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	s := who(r)
+	raw, t, err := h.tokens.create(s.account, s.actor, req.Name, h.now())
+	if err != nil {
+		fail(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+	h.audit.add(h.now(), s.actor, "board", []string{"token create", t.Name}, nil)
+	writeJSON(w, http.StatusOK, struct {
+		TokenInfo
+		Token string `json:"token"`
+	}{t, raw})
+}
+
+func (h *Hosted) revokeToken(w http.ResponseWriter, r *http.Request) {
+	s := who(r)
+	t, err := h.tokens.revoke(s.account, r.PathValue("id"))
+	if err != nil {
+		fail(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+	h.audit.add(h.now(), s.actor, "board", []string{"token revoke", t.Name}, nil)
+	writeJSON(w, http.StatusOK, t)
+}

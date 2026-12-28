@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -54,7 +55,7 @@ func fmtCmd() *cobra.Command {
 	return cmd
 }
 
-func listCmd() *cobra.Command {
+func (tr *tracker) listCmd() *cobra.Command {
 	var f taskroll.Filter
 	var fields []string
 	var asJSON bool
@@ -69,7 +70,7 @@ func listCmd() *cobra.Command {
 			"  TRACKER list --field phase=2 --size L --text import",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			p, err := project()
+			p, err := tr.project()
 			if err != nil {
 				return err
 			}
@@ -150,14 +151,14 @@ func rowFor(p *taskroll.Project, x *taskroll.Index, it taskroll.Item) listRow {
 	return r
 }
 
-func showCmd() *cobra.Command {
+func (tr *tracker) showCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "show <id>",
 		Short: "Show one item with its dependencies and dependents",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			p, err := project()
+			p, err := tr.project()
 			if err != nil {
 				return err
 			}
@@ -218,7 +219,7 @@ func showCmd() *cobra.Command {
 	return cmd
 }
 
-func statusCmd() *cobra.Command {
+func (tr *tracker) statusCmd() *cobra.Command {
 	var on string
 	cmd := &cobra.Command{
 		Use:   "status <id> <status>",
@@ -228,14 +229,14 @@ func statusCmd() *cobra.Command {
 			"record, so its id stays spent, but renders no line in the epic file.",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runSetStatus(out{cmd.OutOrStdout()}, args[0], args[1], on)
+			return tr.runSetStatus(out{cmd.OutOrStdout()}, args[0], args[1], on)
 		},
 	}
 	cmd.Flags().StringVar(&on, "on", "", "done date, YYYY-MM-DD; default today")
 	return cmd
 }
 
-func doneCmd() *cobra.Command {
+func (tr *tracker) doneCmd() *cobra.Command {
 	var on string
 	cmd := &cobra.Command{
 		Use:   "done <id>",
@@ -243,19 +244,19 @@ func doneCmd() *cobra.Command {
 		Long:  "Shorthand for `status <id> done`. Use the PR merge date, not the date the work was written.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runSetStatus(out{cmd.OutOrStdout()}, args[0], taskroll.StatusDone, on)
+			return tr.runSetStatus(out{cmd.OutOrStdout()}, args[0], taskroll.StatusDone, on)
 		},
 	}
 	cmd.Flags().StringVar(&on, "on", "", "date it shipped, YYYY-MM-DD; default today")
 	return cmd
 }
 
-func runSetStatus(o out, id, status, on string) error {
-	p, err := writable()
+func (tr *tracker) runSetStatus(o out, id, status, on string) error {
+	p, err := tr.writable()
 	if err != nil {
 		return err
 	}
-	it, err := p.Store(actor(p.Dir)).SetStatus(id, status, on)
+	it, err := p.Store(tr.actor(p.Dir)).SetStatus(id, status, on)
 	if err != nil {
 		return err
 	}
@@ -264,7 +265,7 @@ func runSetStatus(o out, id, status, on string) error {
 	return nil
 }
 
-func editCmd() *cobra.Command {
+func (tr *tracker) editCmd() *cobra.Command {
 	var (
 		title, size, sizeNote, description     string
 		blocker                                bool
@@ -282,12 +283,12 @@ func editCmd() *cobra.Command {
 			"  TRACKER edit PAY-031 --field quarter=Q3 --no-blocker",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			p, err := writable()
+			p, err := tr.writable()
 			if err != nil {
 				return err
 			}
 			ch := cmd.Flags().Changed
-			it, err := p.Update(actor(p.Dir), args[0], func(it *taskroll.Item) error {
+			it, err := p.Update(tr.actor(p.Dir), args[0], func(it *taskroll.Item) error {
 				if ch("title") {
 					if err := p.CheckLineText("--title", title); err != nil {
 						return err
@@ -360,7 +361,7 @@ func editCmd() *cobra.Command {
 			return nil
 		},
 	}
-	ff = addFieldFlags(cmd, settingsHere(), "; empty clears it", false)
+	ff = addFieldFlags(cmd, tr.settings(), "; empty clears it", false)
 	fl := cmd.Flags()
 	fl.StringVar(&title, "title", "", "new title")
 	fl.StringVar(&size, "size", "", "one of the tracker's sizes (S, M, L by default); empty clears it")
@@ -380,7 +381,7 @@ func editCmd() *cobra.Command {
 	return cmd
 }
 
-func commentCmd() *cobra.Command {
+func (tr *tracker) commentCmd() *cobra.Command {
 	var body, author string
 	cmd := &cobra.Command{
 		Use:   "comment <id>",
@@ -388,12 +389,12 @@ func commentCmd() *cobra.Command {
 		Long:  "Comments live in the JSONL only; the generated epic files do not show them. Read them with show.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			p, err := writable()
+			p, err := tr.writable()
 			if err != nil {
 				return err
 			}
 			if author == "" {
-				author = actor(p.Dir)
+				author = tr.actor(p.Dir)
 			}
 			it, err := p.Store(author).Comment(args[0], body)
 			if err != nil {
@@ -404,19 +405,21 @@ func commentCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&body, "body", "", "the comment, markdown (required)")
-	cmd.Flags().StringVar(&author, "author", "", "who wrote it; default the tracker user (see whoami)")
+	if tr.served == nil { // a server signs a comment with the token's owner
+		cmd.Flags().StringVar(&author, "author", "", "who wrote it; default the tracker user (see whoami)")
+	}
 	_ = cmd.MarkFlagRequired("body")
 	return cmd
 }
 
-func epicListCmd() *cobra.Command {
+func (tr *tracker) epicListCmd() *cobra.Command {
 	var asJSON, all bool
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List epics with open, done, ready and blocked counts",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			p, err := project()
+			p, err := tr.project()
 			if err != nil {
 				return err
 			}
@@ -515,14 +518,16 @@ func clip(s string, n int) string {
 }
 
 func initCmd() *cobra.Command {
-	var dir string
+	var dir, server string
 	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "Set up a tracker in this repository",
 		Long: "Writes " + taskroll.ConfigFile + " at the current directory (run it at the repository root),\n" +
 			"naming the tracker directory, and creates that directory with data/ and a README.\n" +
-			"Every other command finds the tracker by walking up to the config.",
-		Example: "  TRACKER init\n  TRACKER init --dir planning/tasks",
+			"Every other command finds the tracker by walking up to the config.\n\n" +
+			"With --server the tracker lives on a taskroll server and the repository holds only\n" +
+			"its address.",
+		Example: "  TRACKER init\n  TRACKER init --dir planning/tasks\n  TRACKER init --server https://tasks.example.com",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			wd, err := os.Getwd()
@@ -532,12 +537,22 @@ func initCmd() *cobra.Command {
 			if root, _, err := taskroll.FindConfig(wd); err == nil {
 				return fmt.Errorf("already initialised: %s", filepath.Join(root, taskroll.ConfigFile))
 			}
+			if server != "" {
+				if cmd.Flags().Changed("dir") {
+					return errors.New("give --dir or --server, not both: a tracker has one home")
+				}
+				if err := taskroll.InitServer(wd, server); err != nil {
+					return err
+				}
+				out{cmd.OutOrStdout()}.printf("wrote %s; the tracker is on %s\nsign in with: %s\n", taskroll.ConfigFile, server, inv("login"))
+				return nil
+			}
 			path, err := taskroll.Init(wd, taskroll.Config{Dir: dir})
 			if err != nil {
 				return err
 			}
 			o := out{cmd.OutOrStdout()}
-			o.printf("wrote %s; tracker in %s\nyou are %q (change with: %s)\n", taskroll.ConfigFile, path, actor(wd), inv("config user NAME"))
+			o.printf("wrote %s; tracker in %s\nyou are %q (change with: %s)\n", taskroll.ConfigFile, path, taskroll.Actor(wd), inv("config user NAME"))
 			rel, err := filepath.Rel(wd, path)
 			if err != nil {
 				return err
@@ -553,10 +568,11 @@ func initCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&dir, "dir", taskroll.DefaultDir, "tracker directory, relative to the repository root")
+	cmd.Flags().StringVar(&server, "server", "", "address of the taskroll server that holds the tracker")
 	return cmd
 }
 
-func whoamiCmd() *cobra.Command {
+func (tr *tracker) whoamiCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "whoami",
 		Short: "Print the name recorded as created_by, closed_by and comment author",
@@ -564,17 +580,17 @@ func whoamiCmd() *cobra.Command {
 			"then the login name.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			dir, err := trackerDir()
+			dir, err := tr.dir()
 			if err != nil {
 				return err
 			}
-			out{cmd.OutOrStdout()}.line(actor(dir))
+			out{cmd.OutOrStdout()}.line(tr.actor(dir))
 			return nil
 		},
 	}
 }
 
-func configCmd() *cobra.Command {
+func configCmd(tr *tracker) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "config",
 		Short: "Show the tracker's settings and set up this clone",
@@ -593,27 +609,25 @@ func configCmd() *cobra.Command {
 			if err := taskroll.SetUser(dir, strings.TrimSpace(args[0])); err != nil {
 				return err
 			}
-			out{cmd.OutOrStdout()}.printf("you are %q\n", actor(dir))
+			out{cmd.OutOrStdout()}.printf("you are %q\n", taskroll.Actor(dir))
 			return nil
 		},
-	}, configMergeDriverCmd(), configShowCmd())
+	}, configMergeDriverCmd(), tr.configShowCmd())
 	return cmd
 }
 
-func configShowCmd() *cobra.Command {
+func (tr *tracker) configShowCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "show",
 		Short: "List every setting in " + taskroll.SettingsFile + ", its value, and whether it is set or the default",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			dir, err := trackerDir()
+			p, err := tr.project() // warns about a newer format
 			if err != nil {
 				return err
 			}
-			if _, err := openAt(dir); err != nil { // warns about a newer format
-				return err
-			}
+			dir := p.Dir
 			entries, format, err := taskroll.SettingEntries(dir)
 			if err != nil {
 				return err
@@ -625,7 +639,11 @@ func configShowCmd() *cobra.Command {
 					Settings []taskroll.SettingEntry `json:"settings"`
 				}{format.String(), entries})
 			}
-			o.printf("%s, format %s\n\n", filepath.Join(dir, taskroll.SettingsFile), format)
+			file := filepath.Join(dir, taskroll.SettingsFile)
+			if tr.served != nil {
+				file = taskroll.SettingsFile // where a server keeps it is its own business
+			}
+			o.printf("%s, format %s\n\n", file, format)
 			for _, e := range entries {
 				// What a project changed is what differs from the default,
 				// whether or not the file spells the default out.
@@ -712,7 +730,7 @@ func upgradeCmd() *cobra.Command {
 	return cmd
 }
 
-func velocityCmd() *cobra.Command {
+func (tr *tracker) velocityCmd() *cobra.Command {
 	var weeks int
 	var asJSON bool
 	cmd := &cobra.Command{
@@ -727,7 +745,7 @@ func velocityCmd() *cobra.Command {
 			if weeks < 1 {
 				return fmt.Errorf("--weeks must be at least 1")
 			}
-			p, err := project()
+			p, err := tr.project()
 			if err != nil {
 				return err
 			}

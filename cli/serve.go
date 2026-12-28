@@ -24,12 +24,12 @@ func serveCmd() *cobra.Command {
 		Example: "  TRACKER serve\n  TRACKER serve --port 7788",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			p, err := writable()
+			p, err := (&tracker{}).writable()
 			if err != nil {
 				return err
 			}
 			dir := p.Dir
-			srv, err := web.New(func() (*taskroll.Project, error) { return openAt(dir) }, actor(dir))
+			srv, err := web.New(func() (*taskroll.Project, error) { return openAt(dir) }, taskroll.Actor(dir))
 			if err != nil {
 				return err
 			}

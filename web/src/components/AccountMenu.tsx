@@ -1,0 +1,157 @@
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Copy, KeyRound, LogOut, Trash2, UserRound } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { api, type AccessToken } from "@/lib/api";
+
+const day = (s?: string) => (s ? new Date(s).toLocaleDateString(undefined, { dateStyle: "medium" }) : "never");
+
+// AccountMenu is what a hosted server adds to the board: the access tokens
+// the command line signs in with, and signing out.
+export function AccountMenu({ actor, onError }: { actor: string; onError: (msg: string) => void }) {
+  const [open, setOpen] = useState(false);
+
+  const signOut = async () => {
+    try {
+      await api.logout();
+      window.location.assign("/signed-out");
+    } catch (e) {
+      onError((e as Error).message);
+    }
+  };
+
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="outline" aria-label={`Account: ${actor}`}>
+            <UserRound data-icon="inline-start" /> <span className="max-w-[10rem] truncate">{actor}</span>
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="min-w-44">
+          <DropdownMenuItem onSelect={() => setOpen(true)}>
+            <KeyRound /> Access tokens
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => void signOut()}>
+            <LogOut /> Sign out
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-lg">{open && <Tokens onError={onError} />}</DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+function Tokens({ onError }: { onError: (msg: string) => void }) {
+  const [tokens, setTokens] = useState<AccessToken[] | null>(null);
+  const [name, setName] = useState("");
+  const [made, setMade] = useState<{ name: string; token: string } | null>(null);
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState("");
+
+  const load = useCallback(() => {
+    api.tokens().then(setTokens).catch((e: Error) => onError(e.message));
+  }, [onError]);
+  useEffect(load, [load]);
+
+  const create = async (e: FormEvent) => {
+    e.preventDefault();
+    setError("");
+    try {
+      const t = await api.createToken(name.trim());
+      setMade({ name: t.name, token: t.token });
+      setCopied(false);
+      setName("");
+      load();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const revoke = async (t: AccessToken) => {
+    if (confirming !== t.id) {
+      setConfirming(t.id);
+      return;
+    }
+    setConfirming(null);
+    try {
+      await api.revokeToken(t.id);
+      if (made?.name === t.name) setMade(null);
+      load();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const copy = async (token: string) => {
+    try {
+      await navigator.clipboard.writeText(token);
+      setCopied(true);
+    } catch {
+      setError("The browser did not allow copying; select the token and copy it.");
+    }
+  };
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>Access tokens</DialogTitle>
+        <DialogDescription>
+          The command line signs in with a token. Make one per machine or agent: its name is recorded with every change it makes.
+        </DialogDescription>
+      </DialogHeader>
+      <form onSubmit={(e) => void create(e)} className="flex items-end gap-2">
+        <div className="grid flex-1 gap-1.5">
+          <Label htmlFor="token-name">Name</Label>
+          <Input id="token-name" placeholder="laptop" maxLength={40} value={name} onChange={(e) => setName(e.target.value)} />
+        </div>
+        <Button type="submit" disabled={!name.trim()}>
+          Create
+        </Button>
+      </form>
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+      {made && (
+        <div className="grid gap-2 rounded-lg border bg-muted/50 p-3 text-sm">
+          <p>
+            Copy <span className="font-medium">{made.name}</span> now. It is not shown again.
+          </p>
+          <div className="flex items-center gap-2">
+            <code className="min-w-0 flex-1 font-mono text-xs break-all select-all">{made.token}</code>
+            <Button size="sm" variant="outline" onClick={() => void copy(made.token)}>
+              <Copy data-icon="inline-start" /> {copied ? "Copied" : "Copy"}
+            </Button>
+          </div>
+          <p className="text-muted-foreground">
+            Run <code className="font-mono text-xs">taskroll login</code> in the repository and paste it there.
+          </p>
+        </div>
+      )}
+      <ul className="grid max-h-72 divide-y overflow-y-auto">
+        {tokens?.map((t) => (
+          <li key={t.id} className="flex items-center gap-3 py-2 text-sm">
+            <div className="min-w-0 flex-1">
+              <div className="truncate font-medium">{t.name}</div>
+              <div className="text-xs text-muted-foreground">
+                Created {day(t.created)}, last used {day(t.used)}
+              </div>
+            </div>
+            <Button size="sm" variant={confirming === t.id ? "destructive" : "ghost"} onClick={() => void revoke(t)}>
+              <Trash2 data-icon="inline-start" /> {confirming === t.id ? "Revoke now?" : "Revoke"}
+            </Button>
+          </li>
+        ))}
+        {tokens?.length === 0 && <li className="py-2 text-sm text-muted-foreground">No tokens yet.</li>}
+      </ul>
+    </>
+  );
+}

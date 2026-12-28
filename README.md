@@ -118,6 +118,44 @@ A board (drag a card to change its status; the Done column shows the last 14 day
 
 It is for one person on their own machine: it listens on 127.0.0.1 only, needs the per-session token in the printed URL, refuses other hosts and origins, and runs under a strict Content-Security-Policy with no inline script (the one inline style its components need is admitted by a per-page nonce).
 
+## Hosting a tracker
+
+A tracker lives in the repository by default, and that needs no server, account or network. When several people, machines or agents should share one list without merging it, put it on a server instead:
+
+| | In the repository | On a server |
+| --- | --- | --- |
+| `.taskroll.json` | `{"dir": "docs/tasks"}` | `{"server": "https://tasks.example.com"}` |
+| Signing in | none | OpenID Connect in the browser, an access token for the commands |
+| Works offline | yes | no |
+| History of changes | git | the server's log |
+
+A tracker has one home. Nothing syncs between the two, so there is never a second copy to reconcile. The files are the same in both, so moving is a copy: put the tracker directory in the server's data directory, or back into a repository.
+
+**Run the server.** It speaks plain HTTP and belongs behind a proxy that adds HTTPS and passes the `Host` header on. Register `https://tasks.example.com/login/callback` as the redirect address with your OpenID Connect provider (Forgejo, GitLab, Keycloak and the like), then:
+
+```sh
+mkdir data && cd data && taskroll init --dir tasks && cd ..
+taskroll server --url https://tasks.example.com --data data \
+  --issuer https://git.example.com --client-id ID --client-secret-file oidc-secret \
+  --account 1
+```
+
+`--account` lists who gets in, by the provider's own id for them (`sub`), because a name can be given to somebody else. Someone who is refused is shown theirs. The `Dockerfile` builds an image of the same command. Changes are dated in the server's time zone, so set `TZ` if it is not yours. One server holds one tracker.
+
+**Use it.** Create an access token on the board, under your name, then in a repository:
+
+```sh
+taskroll init --server https://tasks.example.com
+taskroll login                      # asks for the token, keeps it for this user
+taskroll list --ready               # and every other command, as before
+```
+
+Make a token per machine or agent: its name is recorded with every change it makes, and revoking it stops only that one. A token runs the tracker's commands and nothing else. Where nothing can be stored, set `TASKROLL_TOKEN`, and `TASKROLL_SERVER` to the server it is for. `https://tasks.example.com/PAY-001` opens that item.
+
+`fmt`, `index`, `upgrade`, `serve` and the merge driver are about files in a repository, so they say so and stop. Run them in the server's data directory when you need them.
+
+**Back up the data directory as a whole.** It holds the tracker, the tokens' hashes (`server/tokens.json`) and the log of every change (`server/audit.jsonl`).
+
 ## Working in parallel
 
 - **Ids never collide.** Allocation counts past every id in the records, the archive, every local and remote-tracking branch, and the uncommitted files of other worktrees.

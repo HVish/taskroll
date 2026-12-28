@@ -15,10 +15,10 @@ import (
 // newEntryCmd files an entry in one of the settings' collections. Its type
 // argument and its field flags come from the settings, so a project's own
 // collections (debt, a watch list) need no code.
-func newEntryCmd() *cobra.Command {
+func (tr *tracker) newEntryCmd() *cobra.Command {
 	var e taskroll.NewEntry
 	var body, bodyFile string
-	s := settingsHere()
+	s := tr.settings()
 	var types []string
 	for _, c := range s.Collections {
 		types = append(types, c.Type)
@@ -43,7 +43,9 @@ func newEntryCmd() *cobra.Command {
 	fl.StringVar(&e.Size, "size", "", "effort, for collections that keep one")
 	fl.StringVar(&e.Slug, "slug", "", "unnumbered collections: the id and file name (default: from the title)")
 	fl.StringVar(&body, "body", "", "markdown under the heading")
-	fl.StringVar(&bodyFile, "body-file", "", "read the body from a file")
+	if tr.served == nil { // the client reads the file; a server must not
+		fl.StringVar(&bodyFile, "body-file", "", "read the body from a file")
+	}
 	for _, key := range entryFieldKeys(s) {
 		v := new(string)
 		fields[key] = v
@@ -51,7 +53,7 @@ func newEntryCmd() *cobra.Command {
 	}
 	_ = cmd.MarkFlagRequired("title")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		p, err := writable()
+		p, err := tr.writable()
 		if err != nil {
 			return err
 		}
@@ -72,7 +74,7 @@ func newEntryCmd() *cobra.Command {
 		for k, v := range fields {
 			e.Fields[k] = *v
 		}
-		it, err := p.AddEntry(actor(p.Dir), e)
+		it, err := p.AddEntry(tr.actor(p.Dir), e)
 		if err != nil {
 			return err
 		}
