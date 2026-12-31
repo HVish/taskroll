@@ -190,6 +190,17 @@ func (s *Store) SetStatus(id, status, day string) (Item, error) {
 	})
 }
 
+// comment is a remark the acting user makes now. Only a tracker of format 2
+// keeps the time of day: the records of format 1 have no place for it.
+func (s *Store) comment(body string) Comment {
+	now := s.now()
+	c := Comment{Date: now.Format(time.DateOnly), Author: s.Actor, Body: body}
+	if s.keyed {
+		c.At = now.UTC().Format(time.RFC3339)
+	}
+	return c
+}
+
 // Comment adds a dated remark by the acting user.
 func (s *Store) Comment(id, body string) (Item, error) {
 	body = strings.TrimSpace(body)
@@ -202,7 +213,7 @@ func (s *Store) Comment(id, body string) (Item, error) {
 		}
 	}
 	return s.Update(id, func(it *Item) error {
-		it.Comments = append(it.Comments, Comment{Date: s.Today(), Author: s.Actor, Body: body})
+		it.Comments = append(it.Comments, s.comment(body))
 		return nil
 	})
 }

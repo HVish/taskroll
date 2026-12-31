@@ -6,6 +6,7 @@ export type Status = "todo" | "in_progress" | "in_review" | "done" | "dropped";
 
 export interface Comment {
   date: string;
+  at?: string; // when it was made; one from before this was kept has its date only
   author?: string;
   body: string;
 }

@@ -51,8 +51,12 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+const moment = (at: string) => new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+// A day has no time zone; without a time it would be read as midnight in UTC.
+const day = (date: string) => new Date(date + "T00:00").toLocaleDateString(undefined, { dateStyle: "medium" });
+
 function stamp(at?: string, by?: string) {
-  const when = at ? new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "";
+  const when = at ? moment(at) : "";
   return [when, by && "by " + by].filter(Boolean).join(" ");
 }
 
@@ -438,6 +442,7 @@ function Comments({ row, actor, setRow, onChanged, onError }: PartProps & { acto
     <section aria-label="Activity" className="grid grid-cols-1 gap-4">
       <h3 className="text-sm font-semibold">
         Activity <span className="font-normal text-muted-foreground">{row.comments?.length ?? 0}</span>
+        {(row.comments?.length ?? 0) > 1 && <span className="ml-2 text-xs font-normal text-muted-foreground">Newest first</span>}
       </h3>
       <form data-editing={comment ? true : undefined} onSubmit={(e) => void add(e)} className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3">
         <Avatar name={actor} />
@@ -457,7 +462,10 @@ function Comments({ row, actor, setRow, onChanged, onError }: PartProps & { acto
             <Avatar name={c.author ?? "?"} />
             <div>
               <p className="mb-1 pt-2 text-sm">
-                <span className="font-medium">{c.author ?? "unknown"}</span> <span className="ml-1 text-xs text-muted-foreground">{c.date}</span>
+                <span className="font-medium">{c.author ?? "unknown"}</span>{" "}
+                <time dateTime={c.at ?? c.date} className="ml-1 text-xs text-muted-foreground">
+                  {c.at ? moment(c.at) : day(c.date)}
+                </time>
               </p>
               <Markdown text={c.body} />
             </div>

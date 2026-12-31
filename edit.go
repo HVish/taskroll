@@ -357,12 +357,11 @@ func (p *Project) Transfer(actor string, from *Writing, to *Project, dest *Writi
 		return fail(err)
 	}
 	was := here.ID
-	note := func(body string) Comment { return Comment{Date: s.Today(), Author: s.Actor, Body: body} }
-	it.Comments = append(slices.Clone(it.Comments), note(fmt.Sprintf("Moved from %s to %s; it was %s.", left.Epic.ID, joined.Epic.ID, was)))
+	it.Comments = append(slices.Clone(it.Comments), s.comment(fmt.Sprintf("Moved from %s to %s; it was %s.", left.Epic.ID, joined.Epic.ID, was)))
 	if err := it.Validate(); err != nil {
 		return fail(err)
 	}
-	left.Epic.Comments = append(left.Epic.Comments, note(fmt.Sprintf("Moved %s to %s as %s.", was, joined.Epic.ID, it.ID)))
+	left.Epic.Comments = append(left.Epic.Comments, s.comment(fmt.Sprintf("Moved %s to %s as %s.", was, joined.Epic.ID, it.ID)))
 	left.Items = slices.DeleteFunc(left.Items, func(x Item) bool { return x.ID == was })
 	joined.Items = append(joined.Items, it)
 	return it, left, joined, nil
@@ -382,9 +381,8 @@ func (s *Store) move(files []*File, from *File, it *Item, epic string) (*File, e
 	if to == from {
 		return nil, fmt.Errorf("%s is already in %s", it.ID, to.Epic.ID)
 	}
-	note := func(body string) Comment { return Comment{Date: s.Today(), Author: s.Actor, Body: body} }
-	it.Comments = append(it.Comments, note(fmt.Sprintf("Moved from %s to %s.", from.Epic.ID, to.Epic.ID)))
-	from.Epic.Comments = append(from.Epic.Comments, note(fmt.Sprintf("Moved %s to %s.", it.ID, to.Epic.ID)))
+	it.Comments = append(it.Comments, s.comment(fmt.Sprintf("Moved from %s to %s.", from.Epic.ID, to.Epic.ID)))
+	from.Epic.Comments = append(from.Epic.Comments, s.comment(fmt.Sprintf("Moved %s to %s.", it.ID, to.Epic.ID)))
 	from.Items = slices.DeleteFunc(from.Items, func(x Item) bool { return x.ID == it.ID })
 	to.Items = append(to.Items, *it)
 	return to, nil

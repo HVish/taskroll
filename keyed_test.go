@@ -317,3 +317,63 @@ func TestKeyedIDsElsewhere(t *testing.T) {
 		t.Errorf("next after a worktree's: %s %v", id, err)
 	}
 }
+
+// A comment says when it was made, those of a move too, and only in a
+// tracker of format 2.
+func TestCommentTime(t *testing.T) {
+	// Still the day before in UTC.
+	at := time.Date(2026, 12, 31, 2, 5, 9, 0, time.FixedZone("IST", 5*3600+1800))
+	const stamp = "2026-12-30T20:35:09Z"
+	p := keyed(t)
+	p.Now = func() time.Time { return at }
+	s := p.Store("ana")
+	epic, err := p.CreateEpic("ana", NewEpic{Title: "One"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := p.CreateEpic("ana", NewEpic{Title: "Other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	it, err := p.AddTask("ana", NewTask{Epic: epic, Title: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Comment(it.ID, "Hello."); err != nil {
+		t.Fatal(err)
+	}
+	if it, err = p.Edit("ana", it.ID, Edit{Epic: other}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := p.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	comments := slices.Clone(it.Comments)
+	for _, f := range snap.Files {
+		if f.Epic.ID == epic {
+			comments = append(comments, f.Epic.Comments...)
+		}
+	}
+	if len(comments) != 3 {
+		t.Fatalf("%+v", comments)
+	}
+	for _, c := range comments {
+		if c.Date != "2026-12-31" || c.At != stamp {
+			t.Errorf("%+v", c)
+		}
+	}
+	it.Comments = []Comment{{Date: "2026-12-31", At: "02:05", Body: "x"}}
+	if it.Validate() == nil {
+		t.Error("a time of another shape is taken")
+	}
+
+	old := &Store{Dir: t.TempDir(), Actor: "ana", Now: p.Now}
+	if c := old.comment("x"); c.Date != "2026-12-31" || c.At != "" {
+		t.Errorf("format 1: %+v", c)
+	}
+	plain := Item{ID: "A-001", Type: TypeTask, Status: StatusTodo, Title: "x", Comments: []Comment{{Date: "2026-12-31", At: stamp, Body: "x"}}}
+	if plain.Validate() == nil {
+		t.Error("a record of format 1 takes a time")
+	}
+}
