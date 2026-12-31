@@ -70,7 +70,7 @@ func TestSetStatusStamps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if it.Done != "2026-09-20" || it.ClosedBy != "vs" || it.ClosedAt != "2026-09-28T10:00:00Z" {
+	if it.Done != "2026-09-20" || it.ClosedBy.Name != "vs" || it.ClosedAt != "2026-09-28T10:00:00Z" {
 		t.Fatalf("%+v", it)
 	}
 	if it, _ = s.SetStatus("D-001", StatusInProgress, ""); it.Done != "" || it.ClosedAt != "" {

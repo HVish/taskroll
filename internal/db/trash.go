@@ -26,7 +26,7 @@ type Deleted struct {
 // deleted is the answer for an item in the trash.
 func (s *scope) deleted(f found) error {
 	e := &taskroll.DeletedError{ID: f.key}
-	if err := s.tx.QueryRow(`SELECT deletion.at, deletion.by, item.key FROM deletion JOIN item ON item.id = deletion.item WHERE deletion.id = ?`, f.deletion).Scan(&e.At, &e.By, &e.With); err != nil {
+	if err := s.tx.QueryRow(`SELECT deletion.at, ifnull(person.name, deletion.by), item.key FROM deletion JOIN item ON item.id = deletion.item LEFT JOIN person ON person.id = deletion.person WHERE deletion.id = ?`, f.deletion).Scan(&e.At, &e.By, &e.With); err != nil {
 		return err
 	}
 	if e.With == e.ID {
@@ -95,7 +95,7 @@ func (v *View) Delete(actor, id string, confirm func(it taskroll.Item, tasks int
 		if err := confirm(it, out.Tasks); err != nil {
 			return err
 		}
-		res, err := s.tx.Exec(`INSERT INTO deletion (item, at, by) VALUES (?, ?, ?)`, f.id, out.At, out.By)
+		res, err := s.tx.Exec(`INSERT INTO deletion (item, at, by, person) VALUES (?1, ?2, iif(?4 = 0, ?3, ''), nullif(?4, 0))`, f.id, out.At, out.By, v.user)
 		if err != nil {
 			return err
 		}
@@ -199,9 +199,10 @@ func (s *scope) trash(in []project, item int64) ([]Deleted, error) {
 	for _, p := range in {
 		keys[p.id] = p.key
 	}
-	rows, err := s.tx.Query(`SELECT item.project, item.key, item.record ->> '$.type', item.record ->> '$.title', deletion.at, deletion.by,
+	rows, err := s.tx.Query(`SELECT item.project, item.key, item.record ->> '$.type', item.record ->> '$.title', deletion.at, ifnull(person.name, deletion.by),
 			(SELECT count(*) FROM item too WHERE too.deletion = deletion.id) - 1, ifnull(epic.key, ''), epic.deletion IS NOT NULL
 		FROM deletion JOIN item ON item.id = deletion.item
+		LEFT JOIN person ON person.id = deletion.person
 		LEFT JOIN item epic ON epic.file = item.file AND epic.rank = '' AND epic.id <> item.id
 		WHERE ?1 IN (0, item.id) ORDER BY deletion.id DESC`, item)
 	if err != nil {

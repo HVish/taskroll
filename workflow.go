@@ -15,6 +15,7 @@ import (
 type Store struct {
 	Dir   string
 	Actor string // who is acting; stamped as created_by, closed_by, comment author
+	User  int    // their number on a server, 0 in a repository
 	// Now is the clock every stamp reads; nil means time.Now.
 	Now func() time.Time
 	// If, when set, sees the item an update is about to change, and its epic,
@@ -38,6 +39,9 @@ func (s *Store) now() time.Time {
 	}
 	return time.Now()
 }
+
+// by is the acting user, as a record is signed.
+func (s *Store) by() Person { return Person{Name: s.Actor, ID: s.User} }
 
 // Stamp is the current time as the audit fields store it.
 func (s *Store) Stamp() string { return s.now().UTC().Format(time.RFC3339) }
@@ -182,9 +186,9 @@ func (s *Store) SetStatus(id, status, day string) (Item, error) {
 		}
 		switch {
 		case !it.Open() && wasOpen:
-			it.ClosedAt, it.ClosedBy = s.Stamp(), s.Actor
+			it.ClosedAt, it.ClosedBy = s.Stamp(), s.by()
 		case it.Open():
-			it.ClosedAt, it.ClosedBy = "", ""
+			it.ClosedAt, it.ClosedBy = "", Person{}
 		}
 		return nil
 	})
@@ -194,7 +198,7 @@ func (s *Store) SetStatus(id, status, day string) (Item, error) {
 // keeps the time of day: the records of format 1 have no place for it.
 func (s *Store) comment(body string) Comment {
 	now := s.now()
-	c := Comment{Date: now.Format(time.DateOnly), Author: s.Actor, Body: body}
+	c := Comment{Date: now.Format(time.DateOnly), Author: s.by(), Body: body}
 	if s.keyed {
 		c.At = now.UTC().Format(time.RFC3339)
 	}
@@ -220,5 +224,5 @@ func (s *Store) Comment(id, body string) (Item, error) {
 
 // Created stamps a new record with when and by whom.
 func (s *Store) Created(it *Item) {
-	it.CreatedAt, it.CreatedBy = s.Stamp(), s.Actor
+	it.CreatedAt, it.CreatedBy = s.Stamp(), s.by()
 }

@@ -20,7 +20,7 @@ import (
 func two(t *testing.T) (*DB, *View) {
 	t.Helper()
 	d := created(t)
-	v := d.For(7, anyone)
+	v := d.For(0, anyone)
 	for key, name := range map[string]string{"SHOP": "Web shop", "API": "Interfaces"} {
 		if err := v.NewProject(key, name); err != nil {
 			t.Fatal(err)
@@ -93,7 +93,7 @@ func TestProjects(t *testing.T) {
 	made := 0
 	for range 8 {
 		wg.Go(func() {
-			if err := d.For(7, anyone).NewProject("ONCE", "Once"); err == nil {
+			if err := d.For(0, anyone).NewProject("ONCE", "Once"); err == nil {
 				mu.Lock()
 				made++
 				mu.Unlock()
@@ -255,7 +255,7 @@ func TestMoveToAnotherProject(t *testing.T) {
 		for key, dir := range parts {
 			sameTrees(t, tree(t, dir), tree(t, export(t, again, key)))
 		}
-		v := again.For(7, anyone)
+		v := again.For(0, anyone)
 		if now, x := item(t, v, "OPS-2"); now.ID != "SHOP-5" || len(x.Dependents("SHOP-5")) != 3 {
 			t.Errorf("%v: OPS-2 leads to %s with %v", order, now.ID, x.Dependents("SHOP-5"))
 		}
@@ -318,7 +318,10 @@ func TestDeniedProjectDoesNotLeak(t *testing.T) {
 	}
 	came := it.ID
 
-	v := d.For(8, func(user int, key string) bool { return user == 8 && key == "SHOP" })
+	if _, err := d.AddUser(login("eve"), "eve"); err != nil {
+		t.Fatal(err)
+	}
+	v := d.For(1, func(user int, key string) bool { return user == 1 && key == "SHOP" })
 	leaks := func(what string, given any) {
 		t.Helper()
 		raw, err := json.Marshal(given)
@@ -427,14 +430,14 @@ func TestDeniedProjectDoesNotLeak(t *testing.T) {
 	if _, err := mustProject(t, d, "OPS").CreateEpic("ana", taskroll.NewEpic{Title: "E"}); err != nil {
 		t.Fatal(err)
 	}
-	w := d.For(9, func(_ int, key string) bool { return key != "API" })
+	w := d.For(1, func(_ int, key string) bool { return key != "API" })
 	if _, err := w.Move("eve", open, "OPS", taskroll.Edit{Epic: "OPS-1"}); err != nil {
 		t.Fatal(err)
 	}
 	if o, _ := item(t, all, open); o.ID != "OPS-2" || !slices.Equal(o.Depends, []string{"API-2 after review"}) || !slices.Equal(o.Closes, []string{"API-3"}) {
 		t.Errorf("a move lost what was hidden: %+v", o)
 	}
-	none := d.For(8, func(int, string) bool { return false })
+	none := d.For(1, func(int, string) bool { return false })
 	if all, err := none.Projects(); err != nil || len(all) != 0 {
 		t.Errorf("%v %v", all, err)
 	}
@@ -472,7 +475,7 @@ func TestArchivedInProjects(t *testing.T) {
 	if id, err := mustProject(t, again, "API").CreateEpic("ana", taskroll.NewEpic{Title: "x"}); err != nil || id != "API-5" {
 		t.Errorf("after an export: %s %v", id, err)
 	}
-	if err := again.For(7, anyone).On("API-3", func(*taskroll.Project, string) error { return nil }); err == nil || !strings.Contains(err.Error(), "archived") {
+	if err := again.For(0, anyone).On("API-3", func(*taskroll.Project, string) error { return nil }); err == nil || !strings.Contains(err.Error(), "archived") {
 		t.Errorf("after an export: %v", err)
 	}
 }
@@ -549,7 +552,7 @@ func TestTenThousandItems(t *testing.T) {
 func TestNoProject(t *testing.T) {
 	t.Parallel()
 	var none *NoProjectError
-	if _, err := created(t).For(7, anyone).Project("SHOP"); !errors.As(err, &none) {
+	if _, err := created(t).For(0, anyone).Project("SHOP"); !errors.As(err, &none) {
 		t.Errorf("%v", err)
 	}
 }

@@ -128,7 +128,7 @@ func TestServerRunsTheSameCommands(t *testing.T) {
 	if err != nil {
 		t.Fatalf("login: %v\n%s", err, out)
 	}
-	want(t, out, "as robin (laptop)")
+	want(t, out, "as robin\n")
 
 	// A repository that goes on with an export has the same ids.
 	exported := func(at string) {
@@ -169,9 +169,9 @@ func TestServerRunsTheSameCommands(t *testing.T) {
 			t.Errorf("%v differs\nin the repository (%v):\n%s\non the server (%v):\n%s", args, errA, a, errB, b)
 		}
 	}
-	// Links are the server's own, and the records name the token.
-	want(t, client.tr("show", id("CAT-004")), "link:       "+url+"/"+id("CAT-004"), "robin (laptop)]", "Two\nlines.")
-	if shown := client.tr("show", id("CAT-004")); !regexp.MustCompile(`(?m)^\[\d{4}-\d\d-\d\d \d\d:\d\d robin \(laptop\)\]$`).MatchString(shown) {
+	// Links are the server's own, and the records name the user, not the token.
+	want(t, client.tr("show", id("CAT-004")), "link:       "+url+"/"+id("CAT-004"), " robin]", "Two\nlines.")
+	if shown := client.tr("show", id("CAT-004")); !regexp.MustCompile(`(?m)^\[\d{4}-\d\d-\d\d \d\d:\d\d robin\]$`).MatchString(shown) {
 		t.Errorf("a comment without its time:\n%s", shown)
 	}
 	want(t, client.fails("comment", id("CAT-004"), "--body", "x", "--author", "Somebody"), "unknown flag: --author")
@@ -366,7 +366,7 @@ func TestSetupAndBrowserLogin(t *testing.T) {
 	if err := login.Wait(); err != nil {
 		t.Fatalf("login: %v", err)
 	}
-	want(t, stdout.String(), "signed in to "+server+" as robin (test machine)")
+	want(t, stdout.String(), "signed in to "+server+" as robin\n")
 	if fi, err := os.Stat(filepath.Join(home, "tokens.json")); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Errorf("tokens.json: %v", err)
 	}

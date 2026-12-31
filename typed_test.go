@@ -16,8 +16,8 @@ import (
 // it.
 func TestMapText(t *testing.T) {
 	values := []string{ // each has a shape of its own, which no id in words has
-		"ID", "Type", "Status", "Size", "Labels", "Component", "Assignee.Name", "Order", "Done", "CreatedAt", "CreatedBy", "ClosedAt", "ClosedBy", "Archived", "ArchivedFile",
-		"Comments.Date", "Comments.At", "Comments.Author",
+		"ID", "Type", "Status", "Size", "Labels", "Component", "Assignee.Name", "Order", "Done", "CreatedAt", "CreatedBy.Name", "ClosedAt", "ClosedBy.Name", "Archived", "ArchivedFile",
+		"Comments.Date", "Comments.At", "Comments.Author.Name",
 	}
 	places := map[string]string{} // the word put into each place
 	var fill func(v reflect.Value, path string)

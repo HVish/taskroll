@@ -7,7 +7,7 @@ import (
 
 // movedNote is what D-002 leaves on its epic when it moves away.
 func movedNote(to string) Comment {
-	return Comment{Date: "2026-10-01", Author: "ana", Body: "Moved D-002 to " + to + "."}
+	return Comment{Date: "2026-10-01", Author: Person{Name: "ana"}, Body: "Moved D-002 to " + to + "."}
 }
 
 func demoFile(t *testing.T, notes []Comment, items ...Item) []byte {
@@ -26,7 +26,7 @@ func TestMergeMove(t *testing.T) {
 	base := demoFile(t, nil, a, b)
 	left := demoFile(t, []Comment{movedNote("epic-2-other")}, a)
 	arrived := b
-	arrived.Comments = []Comment{{Date: "2026-10-01", Author: "ana", Body: "Moved from epic-2-other to epic-1-demo."}}
+	arrived.Comments = []Comment{{Date: "2026-10-01", Author: Person{Name: "ana"}, Body: "Moved from epic-2-other to epic-1-demo."}}
 	arrivedEdited := arrived
 	arrivedEdited.Title = "b, renamed"
 	arrivedEdited.Comments = []Comment{arrived.Comments[0], {Date: "2026-10-02", Body: "ready"}}

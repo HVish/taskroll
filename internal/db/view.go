@@ -112,6 +112,7 @@ func (v *View) open(p project) (*taskroll.Project, error) {
 	if err != nil {
 		return nil, fmt.Errorf("project %s: %w", p.key, err)
 	}
+	out.User = v.user
 	if v.Link != nil {
 		out.Link = func(it taskroll.Item) string { return v.Link(it.ID) }
 	}

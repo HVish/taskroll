@@ -213,10 +213,10 @@ func TestTrashByCommand(t *testing.T) {
 	}
 	says(run(422, "delete", "SHOP-1"), "SHOP-1 has 2 task(s)", "--with-tasks")
 	says(run(200, "delete", "shop-3"), "deleted SHOP-3\n", "restore SHOP-3")
-	says(run(422, "show", "SHOP-3"), "was deleted by robin (t)", "restore SHOP-3")
+	says(run(422, "show", "SHOP-3"), "was deleted by robin", "restore SHOP-3")
 	says(run(422, "edit", "SHOP-2", "--add-depends", "SHOP-3"), "was deleted by")
 	says(run(200, "delete", "SHOP-1", "--with-tasks"), "deleted SHOP-1 and its 1 task(s)")
-	says(run(200, "trash"), "SHOP-1", "epic", "robin (t)", "and its 1 task(s)", "2 in the trash")
+	says(run(200, "trash"), "SHOP-1", "epic", "robin", "and its 1 task(s)", "2 in the trash")
 	var all []db.Deleted
 	if err := json.Unmarshal([]byte(run(200, "trash", "--json")), &all); err != nil || len(all) != 2 {
 		t.Errorf("%+v %v", all, err)
@@ -268,7 +268,7 @@ func TestEditAnEpicByCommand(t *testing.T) {
 	}
 	run("epic", "new", "--title", "Payments")
 	var row struct{ taskroll.Item }
-	if err := json.Unmarshal([]byte(run("show", "SHOP-1", "--json")), &row); err != nil || row.CreatedBy != "ana" || row.CreatedAt == "" {
+	if err := json.Unmarshal([]byte(run("show", "SHOP-1", "--json")), &row); err != nil || row.CreatedBy.Name != "ana" || row.CreatedAt == "" {
 		t.Errorf("%+v %v", row, err)
 	}
 	for _, args := range [][]string{

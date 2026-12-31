@@ -146,7 +146,16 @@ func serverUserCmd() *cobra.Command {
 			if err := w.Flush(); err != nil {
 				return err
 			}
-			out{cmd.OutOrStdout()}.printf("%d user(s)\n", len(users))
+			o = out{cmd.OutOrStdout()}
+			o.printf("%d user(s)\n", len(users))
+			unknown, err := d.Unknown()
+			if err != nil || len(unknown) == 0 {
+				return err
+			}
+			o.printf("\nSigned with a name that is no user's (give them to one with: %s)\n", inv("server user credit N NAME"))
+			for _, s := range unknown {
+				o.printf("%6d  %s\n", s.Times, s.Name)
+			}
 			return nil
 		},
 	}
@@ -162,6 +171,27 @@ func serverUserCmd() *cobra.Command {
 				return fn(d, id, args[1:], issuer)
 			})
 		}}
+	}
+	credit := &cobra.Command{
+		Use: "credit N NAME...", Short: "Make what is signed with a name a user's", Args: cobra.MinimumNArgs(2),
+		Long: "What a user creates, closes and comments is kept by their number and shown under the name\n" +
+			"they have now. What came with an import, or is from before a server kept that, has only\n" +
+			"a name. This gives everything signed with it to a user, in every project and the trash.\n" +
+			"It cannot be undone. The list command shows the names that are left.",
+		Example: "  TRACKER server user credit 1 'robin (laptop)' operator",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return on(cmd, args, func(d *db.DB, _ string) (db.User, error) {
+				id, err := number(args[0])
+				if err != nil {
+					return db.User{}, err
+				}
+				u, n, err := d.Credit(id, args[1:])
+				if err == nil {
+					out{cmd.OutOrStdout()}.printf("%d signature(s) are now theirs\n", n)
+				}
+				return u, err
+			})
+		},
 	}
 	unlink := &cobra.Command{
 		Use: "unlink ID", Short: "End a login", Args: cobra.ExactArgs(1),
@@ -211,7 +241,7 @@ func serverUserCmd() *cobra.Command {
 			return web.Note(stateDir(root), []string{"user adopt", issuer, fmt.Sprintf("logins=%d dropped=%d", n, len(dropped))})
 		},
 	}
-	cmd.AddCommand(add, adopt, list, unlink,
+	cmd.AddCommand(add, adopt, list, credit, unlink,
 		about("link N ID", "Let a user in by another login too", 2, func(d *db.DB, id int, args []string, issuer string) (db.User, error) {
 			i, err := login(issuer, args[0])
 			if err != nil {

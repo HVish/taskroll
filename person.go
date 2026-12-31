@@ -13,8 +13,8 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// Person is somebody a task can be assigned to: a user of a server. In
-// files, where there are no accounts, it is a name.
+// Person is somebody a task can be assigned to, or who signed something: a
+// user of a server. In files, where there are no accounts, it is a name.
 //
 // The server tells people apart by its own number for the user, which stays
 // when the name changes. What an identity provider calls them is

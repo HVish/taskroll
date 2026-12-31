@@ -54,7 +54,7 @@ func TestProjectDrivenBySettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	// No close_titles: the title is kept as given.
-	if it.Title != "Referral link" || it.CreatedBy != "ana" {
+	if it.Title != "Referral link" || it.CreatedBy.Name != "ana" {
 		t.Fatalf("%+v", it)
 	}
 	raw, err := os.ReadFile(filepath.Join(p.Dir, "epics", id+".md"))

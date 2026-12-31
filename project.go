@@ -31,6 +31,8 @@ type Project struct {
 	// Records holds the records when they are not files in Dir, which is then
 	// empty. Nothing is generated for such a project.
 	Records Records
+	// User is the number of whoever acts, where Records knows users.
+	User int
 
 	settings []byte // the settings as written, when they are not in Dir
 }
@@ -71,7 +73,7 @@ func (p *Project) Markdown() Markdown { return p.Settings.Markdown() }
 // it makes regenerates every view before the lock is released.
 func (p *Project) Store(actor string) *Store {
 	if p.Records != nil {
-		return &Store{Records: p.Records, Actor: actor, Now: p.now, keyed: p.keyed()}
+		return &Store{Records: p.Records, Actor: actor, User: p.User, Now: p.now, keyed: p.keyed()}
 	}
 	return &Store{Dir: p.Dir, Actor: actor, Now: p.now, Render: p.RenderAll, next: p.nextKeyed, keyed: p.keyed()}
 }

@@ -71,6 +71,11 @@ const appID = 0x7461736b // "task"
 // access token, has them beside the number: they are others once access ended,
 // or in a database where the number is somebody else's. Nor did it know who was let in: nobody is, until somebody says so.
 // Rebuilding person needs nobody to point to it meanwhile.
+//
+// Version 6 keeps who signed something by that number too: item.authors, as
+// authorsOf writes it, for a record, which then has no name in that place, and
+// deletion.person. What was signed before keeps its name until somebody says
+// whose that is (Credit).
 var migrations = []string{`
 CREATE TABLE project (
 	id       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -180,6 +185,9 @@ UPDATE item SET assignee = item_4.assignee FROM item_4 WHERE item_4.id = item.id
 DROP TABLE item_4;
 DROP TABLE person_4;
 CREATE INDEX identity_person ON identity (person);
+`, `
+ALTER TABLE item ADD COLUMN authors TEXT NOT NULL DEFAULT '';
+ALTER TABLE deletion ADD COLUMN person INTEGER REFERENCES person (id);
 `}
 
 // DB is an open database. What it holds is read and changed through a View,
@@ -194,8 +202,8 @@ type DB struct {
 }
 
 type decoded struct {
-	record string
-	item   taskroll.Item
+	record, authors string
+	item            taskroll.Item
 }
 
 // Open opens the database in dir.
@@ -378,6 +386,7 @@ type stored struct {
 	rank     string
 	open     bool
 	record   string
+	authors  string          // as authorsOf writes them
 	assignee taskroll.Person // with its number and name only
 }
 
@@ -387,27 +396,32 @@ type contents struct {
 	items map[string]stored
 	names map[string]int64 // the files' rows
 	epics map[int64]string // the epic of each of those
+	users map[int]string   // everybody's name, by number
 }
 
 func (d *DB) load(tx *sql.Tx, p project) (*contents, error) {
-	rows, err := tx.Query(`SELECT file.id, file.name, item.id, item.rank, item.key, item.open, item.record, ifnull(person.id, 0), ifnull(person.name, '')
+	users, err := userNames(tx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(`SELECT file.id, file.name, item.id, item.rank, item.key, item.open, item.record, item.authors, ifnull(person.id, 0), ifnull(person.name, '')
 		FROM file LEFT JOIN item ON item.file = file.id AND item.deletion IS NULL LEFT JOIN person ON person.id = item.assignee
 		WHERE file.project = ? ORDER BY file.rank = '', file.rank, file.name, item.rank`, p.id)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	c := &contents{items: map[string]stored{}, names: map[string]int64{}, epics: map[int64]string{}}
+	c := &contents{items: map[string]stored{}, names: map[string]int64{}, epics: map[int64]string{}, users: users}
 	var names []string
 	lines := map[string][]stored{}
 	for rows.Next() {
 		var file int64
 		var name string
 		var id sql.NullInt64
-		var rank, key, record sql.NullString
+		var rank, key, record, authors sql.NullString
 		var open sql.NullBool
 		var who taskroll.Person
-		if err := rows.Scan(&file, &name, &id, &rank, &key, &open, &record, &who.ID, &who.Name); err != nil {
+		if err := rows.Scan(&file, &name, &id, &rank, &key, &open, &record, &authors, &who.ID, &who.Name); err != nil {
 			return nil, err
 		}
 		if _, ok := c.names[name]; !ok {
@@ -415,7 +429,7 @@ func (d *DB) load(tx *sql.Tx, p project) (*contents, error) {
 			names = append(names, name)
 		}
 		if id.Valid {
-			s := stored{id.Int64, file, rank.String, open.Bool, record.String, who}
+			s := stored{id.Int64, file, rank.String, open.Bool, record.String, authors.String, who}
 			c.items[key.String] = s
 			lines[name] = append(lines[name], s)
 		}
@@ -431,7 +445,7 @@ func (d *DB) load(tx *sql.Tx, p project) (*contents, error) {
 		if gone[c.names[name]] {
 			continue
 		}
-		f, err := d.decode(filepath.Join(taskroll.DataDir(""), name), lines[name])
+		f, err := d.decode(filepath.Join(taskroll.DataDir(""), name), lines[name], users)
 		if err != nil {
 			return nil, err
 		}
@@ -462,12 +476,16 @@ func trashedEpics(tx *sql.Tx, p project) (gone map[int64]bool, err error) {
 
 // decode makes a file of its rows. Those that have changed since they were
 // last read are read, and checked, as a file's are.
-func (d *DB) decode(path string, rows []stored) (*taskroll.File, error) {
+func (d *DB) decode(path string, rows []stored, users map[int]string) (*taskroll.File, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	var lines bytes.Buffer
+	stale := func(r stored) bool {
+		have := d.decoded[r.id]
+		return have.record != r.record || have.authors != r.authors
+	}
 	for _, r := range rows {
-		if d.decoded[r.id].record != r.record {
+		if stale(r) {
 			lines.WriteString(r.record + "\n")
 		}
 	}
@@ -478,8 +496,11 @@ func (d *DB) decode(path string, rows []stored) (*taskroll.File, error) {
 	read := fresh.Records()
 	f := &taskroll.File{Path: path}
 	for _, r := range rows {
-		if d.decoded[r.id].record != r.record {
-			d.decoded[r.id] = decoded{r.record, read[0]}
+		if stale(r) {
+			if err := setAuthors(&read[0], r.authors); err != nil {
+				return nil, err
+			}
+			d.decoded[r.id] = decoded{r.record, r.authors, read[0]}
 			read = read[1:]
 		}
 		// A copy, because a write changes what it is given.
@@ -487,6 +508,11 @@ func (d *DB) decode(path string, rows []stored) (*taskroll.File, error) {
 		it.Assignee = r.assignee
 		it.Depends, it.Closes, it.Notes = slices.Clone(it.Depends), slices.Clone(it.Closes), slices.Clone(it.Notes)
 		it.Labels, it.Fields, it.Comments = slices.Clone(it.Labels), maps.Clone(it.Fields), slices.Clone(it.Comments)
+		eachAuthor(&it, func(p *taskroll.Person) {
+			if p.ID != 0 {
+				p.Name = users[p.ID]
+			}
+		})
 		if it.Type == taskroll.TypeEpic {
 			f.Epic = it
 		} else {
@@ -498,7 +524,12 @@ func (d *DB) decode(path string, rows []stored) (*taskroll.File, error) {
 
 // encode is the record of an item, without what the columns beside it say.
 func encode(it taskroll.Item) (string, error) {
-	it.Assignee = taskroll.Person{}
+	it.Assignee, it.Comments = taskroll.Person{}, slices.Clone(it.Comments)
+	eachAuthor(&it, func(p *taskroll.Person) {
+		if p.ID != 0 {
+			*p = taskroll.Person{}
+		}
+	})
 	raw, err := taskroll.Encode(&taskroll.File{Items: []taskroll.Item{it}})
 	return strings.TrimSuffix(string(raw), "\n"), err
 }
@@ -545,12 +576,16 @@ func (d *DB) save(tx *sql.Tx, p project, c taskroll.Change, have *contents) erro
 			if err != nil {
 				return err
 			}
+			authors, err := authorsOf(it, have.users)
+			if err != nil {
+				return err
+			}
 			who := taskroll.Person{ID: it.Assignee.ID, Name: it.Assignee.Name}
 			if who.ID == 0 && who.Name != "" {
 				return fmt.Errorf("%s is assigned to %s, who is not known here", it.ID, who.Name)
 			}
 			was, ok := have.items[it.ID]
-			now := stored{id: was.id, file: file, rank: was.rank, open: it.Open(), record: record, assignee: who}
+			now := stored{id: was.id, file: file, rank: was.rank, open: it.Open(), record: record, authors: authors, assignee: who}
 			switch {
 			case it.Type == taskroll.TypeEpic:
 				now.rank, now.open = "", f.EpicOpen()
@@ -575,7 +610,7 @@ func (d *DB) save(tx *sql.Tx, p project, c taskroll.Change, have *contents) erro
 					return err
 				}
 			} else if was != now {
-				if _, err := tx.Exec(`UPDATE item SET file = ?, rank = ?, open = ?, record = ?, assignee = nullif(?, 0) WHERE id = ?`, now.file, now.rank, now.open, now.record, now.assignee.ID, now.id); err != nil {
+				if _, err := tx.Exec(`UPDATE item SET file = ?, rank = ?, open = ?, record = ?, authors = ?, assignee = nullif(?, 0) WHERE id = ?`, now.file, now.rank, now.open, now.record, now.authors, now.assignee.ID, now.id); err != nil {
 					return err
 				}
 			}
@@ -617,7 +652,7 @@ func (d *DB) save(tx *sql.Tx, p project, c taskroll.Change, have *contents) erro
 // addItem adds an item and spends its id. One with no file is archived.
 func addItem(tx *sql.Tx, p project, id string, s stored) (int64, error) {
 	file, record := sql.NullInt64{Int64: s.file, Valid: s.file != 0}, sql.NullString{String: s.record, Valid: s.record != ""}
-	res, err := tx.Exec(`INSERT INTO item (project, file, rank, key, open, record, assignee) VALUES (?, ?, ?, ?, ?, ?, nullif(?, 0))`, p.id, file, s.rank, id, s.open, record, s.assignee.ID)
+	res, err := tx.Exec(`INSERT INTO item (project, file, rank, key, open, record, authors, assignee) VALUES (?, ?, ?, ?, ?, ?, ?, nullif(?, 0))`, p.id, file, s.rank, id, s.open, record, s.authors, s.assignee.ID)
 	if err != nil {
 		return 0, err
 	}

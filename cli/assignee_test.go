@@ -416,3 +416,33 @@ func TestAdopt(t *testing.T) {
 	}
 	srv.Close()
 }
+
+func TestCreditByCommand(t *testing.T) {
+	tm := newTeam(t)
+	at := func(status string, args ...string) string {
+		t.Helper()
+		var o strings.Builder
+		cmd := serverCmd()
+		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		cmd.SetOut(&o)
+		cmd.SetErr(&o)
+		cmd.SetArgs(append([]string{"user"}, append(args, "--data", tm.data, "--issuer", "https://id.example.com")...))
+		if err := cmd.Execute(); (err == nil) != (status == "ok") {
+			t.Fatalf("%v: %v %s", args, err, o.String())
+		}
+		return o.String()
+	}
+	list := at("ok", "list")
+	if !strings.Contains(list, "no user's") || !strings.Contains(list, "  ana\n") {
+		t.Fatalf("the list lacks the names that are left:\n%s", list)
+	}
+	at("no", "credit", "1")
+	at("no", "credit", "1", "nobody of that name")
+	at("no", "credit", "99", "ana")
+	if got := at("ok", "credit", "1", "ana"); !strings.Contains(got, "are now theirs") {
+		t.Error(got)
+	}
+	if list := at("ok", "list"); strings.Contains(list, "no user's") {
+		t.Errorf("something is left:\n%s", list)
+	}
+}

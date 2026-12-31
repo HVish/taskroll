@@ -439,28 +439,39 @@ type ImportedPerson struct {
 // link finds a user for each name that tasks are assigned to. That is the
 // only one with exactly this name, of those that may use the project. When there
 // is none, or several, or the name was made up by a server, it is kept as
-// somebody without a login, so no one gets the tasks of another.
+// somebody without a login, so no one gets the tasks of another. Whoever signed
+// something is found the same way, or else stays the name it has.
 func link(tx *sql.Tx, files []*taskroll.File, may func(user int) bool) ([]ImportedPerson, error) {
 	all, err := people(tx)
 	if err != nil {
 		return nil, err
 	}
+	called := func(name string) (out []int) { // the users
+		for _, p := range all {
+			if p.name == name && p.active && may(p.id) && !taskroll.Unnamed(name) {
+				out = append(out, p.id)
+			}
+		}
+		return out
+	}
 	ids, count := map[string]int{}, map[string]*ImportedPerson{}
 	var out []*ImportedPerson
 	each(files, func(it *taskroll.Item) {
+		eachAuthor(it, func(p *taskroll.Person) {
+			if of := called(p.Name); len(of) == 1 {
+				p.ID = of[0]
+			}
+		})
 		name := it.Assignee.Name
 		if name == "" || err != nil {
 			return
 		}
 		if count[name] == nil {
-			var ofUsers, without []int
+			var without []int
+			ofUsers := called(name)
 			for _, p := range all {
-				switch {
-				case p.name != name:
-				case !p.known && !p.active:
+				if p.name == name && !p.known && !p.active {
 					without = append(without, p.id)
-				case p.active && may(p.id) && !taskroll.Unnamed(name):
-					ofUsers = append(ofUsers, p.id)
 				}
 			}
 			switch {
