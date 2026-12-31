@@ -157,6 +157,9 @@ func TestServerRunsTheSameCommands(t *testing.T) {
 	}
 	// Links are the server's own, and the records name the token.
 	want(t, client.tr("show", id("CAT-004")), "link:       "+url+"/"+id("CAT-004"), "robin (laptop)]", "Two\nlines.")
+	if shown := client.tr("show", id("CAT-004")); !regexp.MustCompile(`(?m)^\[\d{4}-\d\d-\d\d \d\d:\d\d robin \(laptop\)\]$`).MatchString(shown) {
+		t.Errorf("a comment without its time:\n%s", shown)
+	}
 	want(t, client.fails("comment", id("CAT-004"), "--body", "x", "--author", "Somebody"), "unknown flag: --author")
 	log, err := os.ReadFile(filepath.Join(server.dir, "server", "audit.jsonl"))
 	if err != nil {
@@ -188,7 +191,7 @@ func TestServerRunsTheSameCommands(t *testing.T) {
 	want(t, server.tr("index", "--check"), "up to date")
 }
 
-var stamps = regexp.MustCompile(`"(created_at|closed_at|created_by|closed_by|author)":"[^"]*"`)
+var stamps = regexp.MustCompile(`"(created_at|closed_at|at|created_by|closed_by|author)":"[^"]*"`)
 
 // readTree reads a tracker directory's files but its README, which people
 // write, with the stamps taken out.

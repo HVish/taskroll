@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/hvish/taskroll/main/item.schema.json",
   "title": "Tracker item, schema versions 1 and 2",
-  "description": "One line of a tracker JSONL file. Version 2 is written in a tracker of format 2, which has a project's key: every id is the key and a number, and a task can have a component and an assignee. The first line of each file is the epic record; every other line is an item of that epic.",
+  "description": "One line of a tracker JSONL file. Version 2 is written in a tracker of format 2, which has a project's key: every id is the key and a number, and a task can have a component and an assignee, and a comment its time. The first line of each file is the epic record; every other line is an item of that epic.",
   "type": "object",
   "additionalProperties": false,
   "required": ["id", "type", "title"],
@@ -41,6 +41,7 @@
         "required": ["date", "body"],
         "properties": {
           "date": { "$ref": "#/$defs/day" },
+          "at": { "type": "string", "format": "date-time", "description": "Version 2: when the comment was made, RFC 3339 UTC. Absent on one from before this was kept." },
           "author": { "type": "string" },
           "body": { "type": "string", "minLength": 1 }
         }

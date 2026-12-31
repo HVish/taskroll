@@ -112,7 +112,10 @@ type Item struct {
 
 // Comment is one dated remark on an item.
 type Comment struct {
-	Date   string `json:"date"` // YYYY-MM-DD
+	Date string `json:"date"` // YYYY-MM-DD
+	// At is when it was made; empty for one from before this was kept.
+	// Record schema 2.
+	At     string `json:"at,omitempty"` // RFC 3339, UTC
 	Author string `json:"author,omitempty"`
 	Body   string `json:"body"`
 }
@@ -266,6 +269,15 @@ func (it Item) validate(schema int) error {
 	for _, c := range it.Comments {
 		if !isDay(c.Date) || strings.TrimSpace(c.Body) == "" {
 			return fail("a comment needs a YYYY-MM-DD calendar day and a body")
+		}
+		if c.At == "" {
+			continue
+		}
+		if schema == SchemaVersion || !keyedID.MatchString(it.ID) {
+			return fail("a comment's time needs a tracker of format %s, such as a server's project", KeyedFormat)
+		}
+		if _, err := time.Parse(time.RFC3339, c.At); err != nil {
+			return fail("a comment's time %q is not RFC 3339", c.At)
 		}
 	}
 	return nil

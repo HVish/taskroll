@@ -243,7 +243,11 @@ func (tr *tracker) showCmd() *cobra.Command {
 				if who == "" {
 					who = "-"
 				}
-				o.printf("\n[%s %s]\n%s\n", c.Date, who, c.Body)
+				when := c.Date
+				if at, err := time.Parse(time.RFC3339, c.At); err == nil {
+					when = at.Local().Format("2006-01-02 15:04")
+				}
+				o.printf("\n[%s %s]\n%s\n", when, who, c.Body)
 			}
 			return nil
 		},
