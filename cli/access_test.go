@@ -18,7 +18,7 @@ import (
 	"github.com/hvish/taskroll/internal/web"
 )
 
-// deniedServer is the server as it is run, but for the rule: the account 7
+// deniedServer is the server as it is run, but for the rule: the user 1
 // may not use the project HID. It returns the board's address, a signed-in
 // browser with its write token, and an access token. data is its directory.
 func deniedServer(t *testing.T, data string) (at string, browser *http.Client, csrf, token string, all *db.View) {
@@ -29,7 +29,7 @@ func deniedServer(t *testing.T, data string) (at string, browser *http.Client, c
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	all = store.For("", everything)
+	all = store.For(0, everything)
 	for _, key := range []string{"HID", "SHOP"} {
 		if err := all.NewProject(key, map[string]string{"HID": "Concealed", "SHOP": "Web shop"}[key]); err != nil {
 			t.Fatal(err)
@@ -68,9 +68,12 @@ func deniedServer(t *testing.T, data string) (at string, browser *http.Client, c
 
 	srv := httptest.NewUnstartedServer(nil)
 	at = "http://" + srv.Listener.Addr().String()
-	cfg := hostedConfig(store, at, func(account, key string) bool { return account == "7" && key != "HID" })
+	cfg := hostedConfig(store, at, func(user int, key string) bool { return user == 1 && key != "HID" })
 	cfg.Issuer, cfg.ClientID, cfg.ClientSecret = idp.URL, "taskroll-client", "s3cret"
-	cfg.Accounts, cfg.State = []string{"7"}, filepath.Join(data, "server")
+	cfg.State = stateDir(data)
+	if _, err := store.AddUser(db.Identity{Issuer: idp.URL, Subject: "7"}, ""); err != nil {
+		t.Fatal(err)
+	}
 	h, err := web.NewHosted(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -389,14 +392,15 @@ func TestEpicsOverHTTP(t *testing.T) {
 	logged := false
 	for line := range strings.Lines(string(raw)) {
 		var e struct {
-			Account, Actor, Via, Project, Error string
-			Args                                []string
+			User                       int
+			Actor, Via, Project, Error string
+			Args                       []string
 		}
 		if err := json.Unmarshal([]byte(line), &e); err != nil {
 			t.Fatal(err)
 		}
 		if len(e.Args) > 3 && e.Args[0] == "epic" && e.Args[2] == "SHOP-5" {
-			logged = e.Account == "7" && e.Actor == "robin" && e.Via == "board" && e.Project == "SHOP" && e.Error == "" && e.Args[3] == "--title= Payments "
+			logged = e.User == 1 && e.Actor == "robin" && e.Via == "board" && e.Project == "SHOP" && e.Error == "" && e.Args[3] == "--title= Payments "
 		}
 	}
 	if !logged {

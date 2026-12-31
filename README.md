@@ -157,7 +157,7 @@ taskroll server setup               # asks for the address, the provider and the
 taskroll server
 ```
 
-`setup` checks the provider, makes an empty database if there is none, and writes `~/.taskroll/server.json`; run it again to change something. Nobody gets in until you list them: sign in once, the page shows your account's id, and `taskroll server setup --account ID` lets it in. The id is the provider's own (`sub`), because a name can be given to somebody else.
+`setup` checks the provider, makes an empty database if there is none, and writes `~/.taskroll/server.json`; run it again to change something. Nobody gets in until you say so: see [Users](#users).
 
 ```json
 {
@@ -167,8 +167,7 @@ taskroll server
   "login": {
     "issuer": "https://id.example.com",
     "client_id": "taskroll",
-    "client_secret_file": "/home/me/.taskroll/client-secret",
-    "accounts": ["1"]
+    "client_secret_file": "/home/me/.taskroll/client-secret"
   }
 }
 ```
@@ -202,6 +201,22 @@ The key and the format stay as they are. Settings that a record would no longer 
 
 **Copy the database before an upgrade.** A new release brings `taskroll.db` up to date when it first opens it, with any command, and an earlier release refuses it from then on. Everybody has to sign in again after a restart, as always. To go back, stop the server, put the copy in its place (without a `taskroll.db-journal` beside it), and run the earlier release; what was written since the copy is lost.
 
+### Users
+
+```sh
+taskroll server user add 7                       # sign in once: the page shows the id to add
+taskroll server user list                        # numbers, names, access and logins
+taskroll server user disable 2                   # stop somebody, at once; enable lets them in again
+taskroll server user link 1 a81b --issuer https://sso.example.com
+```
+
+These commands run where the server's data is, also while it runs. Whoever can write there is the administrator; there is no other. In a container, give `--data` and `--issuer`, as for the server.
+
+- **A user is a number, a name and one or more logins.** Tasks, access tokens and access go by the number, so they stay when the name or the login changes.
+- **A login is a provider and its own id for somebody** (`sub`). The same id at another provider is somebody else. Nothing is linked by a name or an e-mail address, which can be given to another person.
+- **The name is the user's own.** The first sign-in takes the full name the provider has, or without one the user name. From then on it changes only here: in the account menu on the board, or with `server user rename`.
+- **To change the provider**, link everybody's login at the new one first, then run `server setup` with it and start the server again. One provider is used at a time. `unlink` ends a login that is no longer wanted.
+
 ### Projects
 
 One server holds many projects. Each has a key, such as `SHOP`, that never changes, and a name that can. A key is 2 to 10 letters and digits, starting with a letter, so a whole word will do.
@@ -221,7 +236,7 @@ taskroll edit SHOP-2 --project API --epic API-1  # move it
 - **A task can move to another project.** It gets a new id there. The old one leads to it, in commands, in links and in what other tasks depend on, for as long as the project it left exists. An epic stays where it is.
 - **A task can wait for one in any project**: `--depends API-7`. A condition in words must not begin with an id.
 - **A component** says which part of a project a task is about, for a project of several repositories. `"component": "api"` in a repository's `.taskroll.json` (`init --component api`) is given to what is added there; `--component` on `add`, `edit` and `list` sets or picks another. There is no list to keep: the ones in use are offered.
-- **Every account that may sign in sees and changes every project**, and may create one. If you ever need projects that some accounts cannot see, know that two things tell of them today: a former id says that its task moved, and a new project is refused a key that is taken.
+- **Every user with access sees and changes every project**, and may create one. If you ever need projects that some users cannot see, know that two things tell of them today: a former id says that its task moved, and a new project is refused a key that is taken.
 
 All of it can be done in the browser, from the first project on: the + beside "Open epics" and the Epics view create an epic, and so does Create in a project that has none yet. An epic's title and description change where the epic is open.
 
@@ -254,11 +269,11 @@ taskroll list --assignee me                      # or a name, or none; repeat it
 
 A task is for one person or for nobody, and starts with nobody. An epic has no assignee. On the board, set it in the details of a task or when creating one. Cards, lists and an epic's child items show it, and "Only mine" and "Assignee" among the filters go by it.
 
-- **Those to choose from** are the accounts on the server's list that have signed in on the board at least once. `me` is whoever the token belongs to. A name that nobody has, or that several have, is refused with the choices listed.
-- **A person is an account, not a name.** The name shown is the full name in the provider's profile, or without one the user name, as of their last sign-in, and their tasks follow when it changes. Where two have the same one, a number tells them apart: `robin#3`, which is also how to choose. The number is the server's own. The provider's id stays on the server: the board, the commands and exports never show it. An e-mail address is never shown or stored as a name: an account that has no other goes by `account 3`. So does one whose name would choose somebody else, such as `robin#3` or `none`. `--json` has `assignee_gone` for one without access.
-- **An account taken off the list** keeps its tasks, marked "no access", and gets no new ones. Give them to somebody else with `--assignee`.
-- **An export has the name.** An import gives a task to the account on the server's list that has exactly that name, if there is just one, and prints whom it gave how many. It reads the list from the settings that `server setup` wrote. Any other name stays on its tasks, marked "no access", and is no account's, also when somebody of that name signs in later.
-- **In a repository** there are no accounts, so `--assignee` is refused. Names that came with an export are kept and shown.
+- **Those to choose from** are the [users](#users) with access. `me` is whoever the token belongs to. A name that nobody has, or that several have, is refused with the choices listed.
+- **A person is a user, not a name.** Their tasks follow when the name changes. Where two have the same one, a number tells them apart: `robin#3`, which is also how to choose. The number is the server's own. The provider's id stays on the server: the board, the commands and exports never show it. An e-mail address is never shown or stored as a name: a user that has no other goes by `account 3`. So does one whose name would choose somebody else, such as `robin#3` or `none`. `--json` has `assignee_gone` for one without access.
+- **A user without access** keeps their tasks, marked "no access", and gets no new ones. Give them to somebody else with `--assignee`.
+- **An export has the name.** An import gives a task to the user with access that has exactly that name, if there is just one, and prints whom it gave how many. Any other name stays on its tasks, marked "no access", also when somebody of that name is added later.
+- **In a repository** there are no users, so `--assignee` is refused. Names that came with an export are kept and shown.
 
 ### Deleting
 

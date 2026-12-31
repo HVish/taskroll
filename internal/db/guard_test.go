@@ -211,7 +211,7 @@ func TestExportAll(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	item(t, again.For("7", anyone), "SHOP-2")
+	item(t, again.For(7, anyone), "SHOP-2")
 	if _, err := d.ExportAll(out); err == nil {
 		t.Error("wrote over an export")
 	}
@@ -236,7 +236,7 @@ func TestImportRenumbersFields(t *testing.T) {
 	for _, id := range res.IDs {
 		ids[id[0]] = id[1]
 	}
-	if it, _ := item(t, d.For("7", anyone), ids["CAT-004"]); it.Fields["source"] != "from "+ids["CAT-003"] {
+	if it, _ := item(t, d.For(7, anyone), ids["CAT-004"]); it.Fields["source"] != "from "+ids["CAT-003"] {
 		t.Errorf("CAT-003 is %s, and the field reads %q", ids["CAT-003"], it.Fields["source"])
 	}
 	// A word there that is a new id is as wrong as anywhere else.
@@ -297,7 +297,7 @@ func TestImportFormerIDs(t *testing.T) {
 			continue
 		}
 		leads := ""
-		_ = n.For("7", anyone).On(c.id, func(_ *taskroll.Project, id string) error { leads = id; return nil })
+		_ = n.For(7, anyone).On(c.id, func(_ *taskroll.Project, id string) error { leads = id; return nil })
 		if leads != c.leads {
 			t.Errorf("%s: %s leads to %q", name, c.id, leads)
 		}

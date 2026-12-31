@@ -180,7 +180,9 @@ type Server struct {
 
 // session is who a request comes from, and the token its writes must carry.
 type session struct {
-	account, actor, csrf string
+	user        int    // the number of a server's user
+	subject     string // the login they came by, as the provider calls it
+	actor, csrf string
 }
 
 type sessionKey struct{}

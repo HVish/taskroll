@@ -1,7 +1,6 @@
 package web
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -16,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +25,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/hvish/taskroll"
+	"github.com/hvish/taskroll/internal/db"
 )
 
 // Hosted serves projects to several people and their machines, behind a
@@ -32,8 +33,8 @@ import (
 // it shares with the local server:
 //
 //   - A person signs in with an OpenID Connect provider (authorization code
-//     flow with PKCE, state and nonce), and gets in only if the provider's id
-//     for them is listed. The provider's own access token is dropped at once:
+//     flow with PKCE, state and nonce), and gets in only if that login is one
+//     of a user here who is active. Each request asks again. The provider's own access token is dropped at once:
 //     with some providers it carries all of the person's rights.
 //   - The session is a random value in a __Host- cookie, kept in memory: it
 //     ends with the server, and no other site or subdomain can set it.
@@ -41,9 +42,9 @@ import (
 //     header, and this server's Origin.
 //   - A command brings an access token in the Authorization header, and a
 //     cookie never works in its place, so no web page can send one. Only a
-//     token's hash is stored, and it stops working with its account.
-//   - What an account may see and change is decided below all of this: a
-//     request is handed only the projects of its account (db.View).
+//     token's hash is stored, and it stops working with its user.
+//   - What a user may see and change is decided below all of this: a
+//     request is handed only the projects of its user (db.View).
 type Hosted struct {
 	*Server
 	cfg       HostedConfig
@@ -66,19 +67,24 @@ type HostedConfig struct {
 	Issuer       string
 	ClientID     string
 	ClientSecret string
-	Accounts     []string // provider account ids ("sub") that get in; none means nobody does
-	State        string   // directory for the tokens and the log of changes
-	// Projects are what an account may see and change.
-	Projects func(account string) Projects
-	// SignedIn is told of an account that signs in, by the name it can be shown
-	// by, if any, and returns the name it goes by.
-	SignedIn func(account, name string) (string, error)
-	// Name is what an account goes by, "" for one that is not known.
-	Name func(account string) (string, error)
-	// Run runs one command for an account, as actor.
-	Run func(account, actor string, req CommandRequest) (Ran, error)
+	State        string // directory for the tokens and the log of changes
+	Users        Users
+	// Projects are what a user may see and change.
+	Projects func(user int) Projects
+	// Run runs one command for a user, as actor.
+	Run func(user int, actor string, req CommandRequest) (Ran, error)
 	// Check reports whether the records can be read.
 	Check func() error
+}
+
+// Users are those of the server, and their logins (db.DB). One who does not
+// exist is db.ErrNoUser.
+type Users interface {
+	User(id int) (db.User, error)
+	Owner(i db.Identity) (db.User, error)
+	SignedIn(i db.Identity, name string) (db.User, error)
+	Rename(id int, name string) (db.User, error)
+	Adopt(issuer string) error
 }
 
 // Ran is what a command did: what it printed, whether it is one that changes
@@ -146,9 +152,6 @@ func NewHosted(cfg HostedConfig) (*Hosted, error) {
 	if cfg.ClientID == "" || cfg.ClientSecret == "" {
 		return nil, errors.New("the client id and secret must not be empty")
 	}
-	if slices.Contains(cfg.Accounts, "") {
-		return nil, errors.New("an account's id must not be empty")
-	}
 	unlock, err := lockState(cfg.State)
 	if err != nil {
 		return nil, err
@@ -159,7 +162,16 @@ func NewHosted(cfg HostedConfig) (*Hosted, error) {
 			unlock()
 		}
 	}()
-	tokens, err := openTokens(cfg.State)
+	if err := cfg.Users.Adopt(cfg.Issuer); err != nil {
+		return nil, err
+	}
+	tokens, err := openTokens(cfg.State, func(subject string) (int, error) {
+		u, err := cfg.Users.Owner(db.Identity{Issuer: cfg.Issuer, Subject: subject})
+		if errors.Is(err, db.ErrNoUser) {
+			return 0, nil
+		}
+		return u.ID, err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -168,11 +180,11 @@ func NewHosted(cfg HostedConfig) (*Hosted, error) {
 		return nil, err
 	}
 	h := &Hosted{
-		Server: &Server{projects: func(s session) Projects { return cfg.Projects(s.account) }, host: u.Host}, cfg: cfg, tokens: tokens, audit: audit,
+		Server: &Server{projects: func(s session) Projects { return cfg.Projects(s.user) }, host: u.Host}, cfg: cfg, tokens: tokens, audit: audit,
 		loopback: u.Scheme == "http", sessions: map[[32]byte]hostedSession{}, approvals: map[[32]byte]approval{}, running: make(chan struct{}, maxRunning), asking: make(chan struct{}, maxAsking), now: time.Now,
 	}
 	h.changed = func(s session, project string, args []string, err error) {
-		audit.add(h.now(), auditEntry{Account: s.account, Actor: s.actor, Via: "board", Project: project, Args: args}, err)
+		audit.add(h.now(), auditEntry{User: s.user, Actor: s.actor, Via: "board", Project: project, Args: args}, err)
 	}
 	h.unlock = unlock
 	opened = true
@@ -222,6 +234,7 @@ func (h *Hosted) Serve(ctx context.Context, ln net.Listener) error {
 func (h *Hosted) Handler() http.Handler {
 	in := http.NewServeMux() // needs a session
 	h.routes(in)
+	in.HandleFunc("POST /api/me", h.rename)
 	in.HandleFunc("GET /api/tokens", h.listTokens)
 	in.HandleFunc("POST /api/tokens", h.createToken)
 	in.HandleFunc("POST /api/tokens/{id}/revoke", h.revokeToken)
@@ -273,7 +286,12 @@ func (h *Hosted) Handler() http.Handler {
 // server's own page.
 func (h *Hosted) members(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s, ok := h.sessionOf(r)
+		s, ok, err := h.sessionOf(r)
+		if err != nil {
+			log.Printf("session: %v", err)
+			fail(w, http.StatusInternalServerError, errors.New("the server could not read who you are"))
+			return
+		}
 		if !ok {
 			if to := returnTo(r.URL.RequestURI()); r.Method == http.MethodGet && to != "" {
 				http.Redirect(w, r, "/login?to="+url.QueryEscape(to), http.StatusSeeOther)
@@ -324,18 +342,57 @@ func (h *Hosted) cookieName(name string) string {
 	return "__Host-taskroll_" + name
 }
 
-func (h *Hosted) sessionOf(r *http.Request) (session, bool) {
-	c, err := r.Cookie(h.cookieName("session"))
-	if err != nil {
-		return session{}, false
+// sessionOf is the session a request brings, as long as its login still is that
+// of the same user and they are active, under the name they have now.
+func (h *Hosted) sessionOf(r *http.Request) (session, bool, error) {
+	c, _ := r.Cookie(h.cookieName("session"))
+	if c == nil {
+		return session{}, false, nil
 	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	s, ok := h.sessions[sha256.Sum256([]byte(c.Value))]
+	h.mu.Unlock()
 	if !ok || !h.now().Before(s.expires) {
-		return session{}, false
+		return session{}, false, nil
 	}
-	return s.session, true
+	u, err := h.cfg.Users.Owner(db.Identity{Issuer: h.cfg.Issuer, Subject: s.subject})
+	if errors.Is(err, db.ErrNoUser) {
+		return session{}, false, nil
+	}
+	if err != nil || u.ID != s.user || !u.Active {
+		return session{}, false, err
+	}
+	s.actor = u.Name
+	return s.session, true, nil
+}
+
+// active is the user with a number, if they may use the server now.
+func (h *Hosted) active(id int) (db.User, bool, error) {
+	u, err := h.cfg.Users.User(id)
+	if errors.Is(err, db.ErrNoUser) {
+		return u, false, nil
+	}
+	return u, err == nil && u.Active, err
+}
+
+// rename changes the name of whoever asks.
+func (h *Hosted) rename(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := decode(r, &req); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	s := who(r)
+	name := strings.Join(strings.Fields(req.Name), " ")
+	u, err := h.cfg.Users.Rename(s.user, name)
+	h.changed(s, "", []string{"user rename", strconv.Itoa(s.user), name}, err)
+	if err != nil {
+		fail(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"name": u.Name})
 }
 
 func (h *Hosted) logout(w http.ResponseWriter, r *http.Request) {
@@ -502,23 +559,25 @@ func (h *Hosted) callback(w http.ResponseWriter, r *http.Request) {
 		h.signInFailed(w, http.StatusServiceUnavailable, "Too many people are signing in at once.", errors.New("no place"))
 		return
 	}
-	account, name, err := h.identify(ctx, p, conf, q.Get("code"), a)
+	subject, name, err := h.identify(ctx, p, conf, q.Get("code"), a)
 	if err != nil {
 		h.signInFailed(w, http.StatusBadGateway, "The identity provider's answer could not be verified.", err)
 		return
 	}
-	if !slices.Contains(h.cfg.Accounts, account) {
-		log.Printf("sign-in: refused account %q (%q)", account, name)
+	login := db.Identity{Issuer: h.cfg.Issuer, Subject: subject}
+	u, err := h.cfg.Users.SignedIn(login, name)
+	if err != nil && !errors.Is(err, db.ErrNoUser) {
+		h.signInFailed(w, http.StatusInternalServerError, "The server could not keep the sign-in.", err)
+		return
+	}
+	if err != nil || !u.Active {
+		log.Printf("sign-in: refused account %q (%q) of %s", subject, name, login.Issuer)
 		as := ""
 		if name != "" {
 			as = " as <code>" + html.EscapeString(name) + "</code>"
 		}
 		notice(w, http.StatusForbidden, "This account has no access",
-			"<p>You are signed in to the identity provider"+as+", account id <code>"+html.EscapeString(account)+"</code>. Whoever runs this server can add that id.</p>")
-		return
-	}
-	if name, err = h.cfg.SignedIn(account, name); err != nil {
-		h.signInFailed(w, http.StatusInternalServerError, "The server could not keep the sign-in.", err)
+			"<p>You are signed in to the identity provider"+as+", account id <code>"+html.EscapeString(subject)+"</code>. Whoever runs this server can let that id in.</p>")
 		return
 	}
 	id := secret()
@@ -529,9 +588,9 @@ func (h *Hosted) callback(w http.ResponseWriter, r *http.Request) {
 			delete(h.sessions, k)
 		}
 	}
-	h.sessions[sha256.Sum256([]byte(id))] = hostedSession{session{account: account, actor: name, csrf: secret()}, now.Add(sessionLife)}
+	h.sessions[sha256.Sum256([]byte(id))] = hostedSession{session{user: u.ID, subject: subject, actor: u.Name, csrf: secret()}, now.Add(sessionLife)}
 	h.mu.Unlock()
-	h.changed(session{account: account, actor: name}, "", []string{"sign-in"}, nil)
+	h.changed(session{user: u.ID, actor: u.Name}, "", []string{"sign-in", login.Issuer, subject}, nil)
 	http.SetCookie(w, h.cookie("session", id, sessionLife))
 	to := returnTo(a.To)
 	if to == "" {
@@ -540,10 +599,10 @@ func (h *Hosted) callback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
-// identify trades the code for the ID token and returns the account it
-// names, and a name to show for it, "" when it has none. The access token that
+// identify trades the code for the ID token and returns what the
+// provider calls the account, and a name to show for it, "" when it has none. The access token that
 // comes with it goes no further than here.
-func (h *Hosted) identify(ctx context.Context, p *oidc.Provider, conf *oauth2.Config, code string, a attempt) (account, name string, err error) {
+func (h *Hosted) identify(ctx context.Context, p *oidc.Provider, conf *oauth2.Config, code string, a attempt) (subject, name string, err error) {
 	t, err := conf.Exchange(ctx, code, oauth2.VerifierOption(a.Verifier))
 	if err != nil {
 		return "", "", err
@@ -595,7 +654,18 @@ func (h *Hosted) command(w http.ResponseWriter, r *http.Request) {
 	refuse := func(status int, why string) { writeJSON(w, status, CommandReply{Error: why}) }
 	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	t, known := h.tokens.use(raw, h.now())
-	if !ok || !known || !slices.Contains(h.cfg.Accounts, t.Account) {
+	if !ok || !known {
+		refuse(http.StatusUnauthorized, "no valid access token")
+		return
+	}
+	// Asked each time: whether they still may, and the name of now.
+	u, ok, err := h.active(t.User)
+	if err != nil {
+		log.Printf("command: %v", err)
+		refuse(http.StatusInternalServerError, "the server could not read who you are")
+		return
+	}
+	if !ok {
 		refuse(http.StatusUnauthorized, "no valid access token")
 		return
 	}
@@ -605,23 +675,16 @@ func (h *Hosted) command(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusBadRequest, err.Error())
 		return
 	}
-	// The name of now, not of when the token was made.
-	name, err := h.cfg.Name(t.Account)
-	if err != nil {
-		log.Printf("command: %v", err)
-		refuse(http.StatusInternalServerError, "the server could not read who you are")
-		return
-	}
-	actor := cmp.Or(name, nameOf(t.Account, t.User), "unnamed account") + " (" + t.Name + ")"
+	actor := u.Name + " (" + t.Name + ")"
 	select {
 	case h.running <- struct{}{}:
 		defer func() { <-h.running }()
 	case <-r.Context().Done():
 		return
 	}
-	ran, err := h.cfg.Run(t.Account, actor, req)
+	ran, err := h.cfg.Run(u.ID, actor, req)
 	if ran.Write {
-		h.audit.add(h.now(), auditEntry{Account: t.Account, Token: t.ID, Actor: actor, Via: "command", Project: ran.Project, Args: slices.Concat(req.Args, ran.Detail)}, err)
+		h.audit.add(h.now(), auditEntry{User: u.ID, Token: t.ID, Actor: actor, Via: "command", Project: ran.Project, Args: slices.Concat(req.Args, ran.Detail)}, err)
 	}
 	if err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, CommandReply{Output: ran.Output, Error: err.Error()})
@@ -631,7 +694,7 @@ func (h *Hosted) command(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Hosted) listTokens(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, h.tokens.of(who(r).account))
+	writeJSON(w, http.StatusOK, h.tokens.of(who(r).user))
 }
 
 func (h *Hosted) createToken(w http.ResponseWriter, r *http.Request) {
@@ -643,7 +706,7 @@ func (h *Hosted) createToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := who(r)
-	raw, t, err := h.tokens.create(s.account, s.actor, req.Name, false, h.now())
+	raw, t, err := h.tokens.create(s.user, req.Name, false, h.now())
 	if err != nil {
 		fail(w, http.StatusUnprocessableEntity, err)
 		return
@@ -657,7 +720,7 @@ func (h *Hosted) createToken(w http.ResponseWriter, r *http.Request) {
 
 func (h *Hosted) revokeToken(w http.ResponseWriter, r *http.Request) {
 	s := who(r)
-	t, err := h.tokens.revoke(s.account, r.PathValue("id"))
+	t, err := h.tokens.revoke(s.user, r.PathValue("id"))
 	if err != nil {
 		fail(w, http.StatusUnprocessableEntity, err)
 		return

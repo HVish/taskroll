@@ -15,8 +15,9 @@ import (
 )
 
 type logged struct {
-	Account, Actor, Via, Project, Error string
-	Args                                []string
+	User                       int
+	Actor, Via, Project, Error string
+	Args                       []string
 }
 
 func readLog(t *testing.T, data string) (all []logged) {
@@ -105,7 +106,7 @@ func TestTrashOverHTTP(t *testing.T) {
 
 	var lines []string
 	for _, e := range readLog(t, data) {
-		if e.Error == "" && e.Project == "SHOP" && e.Account == "7" && e.Actor == "robin" && e.Via == "board" {
+		if e.Error == "" && e.Project == "SHOP" && e.User == 1 && e.Actor == "robin" && e.Via == "board" {
 			lines = append(lines, strings.Join(e.Args, " "))
 		}
 	}

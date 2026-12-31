@@ -1,13 +1,11 @@
 package web
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -34,9 +32,11 @@ type TokenInfo struct {
 // long, so a plain hash cannot be guessed back.
 type token struct {
 	TokenInfo
-	Hash    string `json:"hash"`
-	Account string `json:"account"`
-	User    string `json:"user"` // the account's name when the token was made
+	Hash string `json:"hash"`
+	User int    `json:"user_id"`
+	// Account is whose token it was in earlier releases: what the provider
+	// calls them. openTokens replaces it.
+	Account string `json:"account,omitempty"`
 }
 
 // tokenPrefix lets a secret scanner, and a person, recognise one.
@@ -54,7 +54,11 @@ type tokenStore struct {
 	all  []token
 }
 
-func openTokens(dir string) (*tokenStore, error) {
+// openTokens reads the tokens. Those of an earlier release go by what the
+// identity provider called somebody, and owner says which user that is. They are
+// all rewritten at once, and one of nobody is dropped: later, with another
+// provider, the same id could be somebody else.
+func openTokens(dir string, owner func(subject string) (int, error)) (*tokenStore, error) {
 	s := &tokenStore{path: filepath.Join(dir, "tokens.json")}
 	raw, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -65,6 +69,24 @@ func openTokens(dir string) (*tokenStore, error) {
 	}
 	if err := json.Unmarshal(raw, &s.all); err != nil {
 		return nil, fmt.Errorf("%s: %w", s.path, err)
+	}
+	if !slices.ContainsFunc(s.all, func(t token) bool { return t.User == 0 }) {
+		return s, nil
+	}
+	next := []token{}
+	for _, t := range s.all {
+		if t.User == 0 {
+			if t.User, err = owner(t.Account); err != nil {
+				return nil, err
+			}
+			t.Account = ""
+		}
+		if t.User != 0 {
+			next = append(next, t)
+		}
+	}
+	if err := s.save(next); err != nil {
+		return nil, err
 	}
 	return s, nil
 }
@@ -108,21 +130,21 @@ func (s *tokenStore) use(raw string, now time.Time) (token, bool) {
 	return t, true
 }
 
-func (s *tokenStore) of(account string) []TokenInfo {
+func (s *tokenStore) of(user int) []TokenInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	list := []TokenInfo{}
 	for _, t := range s.all {
-		if t.Account == account {
+		if t.User == user {
 			list = append(list, t.TokenInfo)
 		}
 	}
 	return list
 }
 
-// create makes a token. With replace, it takes the place of the account's
+// create makes a token. With replace, it takes the place of the user's
 // token of the same name, which stops working.
-func (s *tokenStore) create(account, user, name string, replace bool, now time.Time) (string, TokenInfo, error) {
+func (s *tokenStore) create(user int, name string, replace bool, now time.Time) (string, TokenInfo, error) {
 	if !tokenName.MatchString(name) {
 		return "", TokenInfo{}, errTokenName
 	}
@@ -131,11 +153,11 @@ func (s *tokenStore) create(account, user, name string, replace bool, now time.T
 	n := 0
 	var next []token
 	for _, t := range s.all {
-		if t.Account == account && t.Name == name && replace {
+		if t.User == user && t.Name == name && replace {
 			continue
 		}
 		next = append(next, t)
-		if t.Account != account {
+		if t.User != user {
 			continue
 		}
 		if t.Name == name {
@@ -147,17 +169,17 @@ func (s *tokenStore) create(account, user, name string, replace bool, now time.T
 		return "", TokenInfo{}, fmt.Errorf("you have %d tokens; revoke one first", n)
 	}
 	raw := tokenPrefix + secret()
-	t := token{TokenInfo: TokenInfo{ID: secret()[:12], Name: name, Created: now.UTC().Truncate(time.Second)}, Hash: hashOf(raw), Account: account, User: user}
+	t := token{TokenInfo: TokenInfo{ID: secret()[:12], Name: name, Created: now.UTC().Truncate(time.Second)}, Hash: hashOf(raw), User: user}
 	if err := s.save(append(next, t)); err != nil {
 		return "", TokenInfo{}, err
 	}
 	return raw, t.TokenInfo, nil
 }
 
-func (s *tokenStore) revoke(account, id string) (TokenInfo, error) {
+func (s *tokenStore) revoke(user int, id string) (TokenInfo, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	i := slices.IndexFunc(s.all, func(t token) bool { return t.Account == account && t.ID == id })
+	i := slices.IndexFunc(s.all, func(t token) bool { return t.User == user && t.ID == id })
 	if i < 0 {
 		return TokenInfo{}, errors.New("no such token")
 	}
@@ -192,14 +214,15 @@ type auditLog struct {
 	f  *os.File
 }
 
-// auditEntry is one change. Account is the provider's id, which stays the
-// same person's when a name does not.
+// auditEntry is one change. User is the server's number for whoever made it,
+// which stays when a name does not. Entries of earlier releases have account in
+// its place, what the provider called them.
 type auditEntry struct {
 	At      string   `json:"at"`
-	Account string   `json:"account"`
+	User    int      `json:"user,omitempty"`
 	Token   string   `json:"token,omitempty"` // the access token's id
 	Actor   string   `json:"actor"`
-	Via     string   `json:"via"` // board or command
+	Via     string   `json:"via"` // board, command or server
 	Project string   `json:"project,omitempty"`
 	Args    []string `json:"args"`
 	Error   string   `json:"error,omitempty"` // why it was refused
@@ -231,32 +254,19 @@ func openAudit(dir string) (*auditLog, error) {
 	return &auditLog{f: f}, nil
 }
 
-// SignedInAs is the name that each account last signed in with, by the log of
-// changes in a state directory. It is for a database that does not know them
-// yet. A line that a crash cut off is left out, and the ones after it are read.
-func SignedInAs(state string) (map[string]string, error) {
-	f, err := os.Open(filepath.Join(state, "audit.jsonl"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+// Note adds a line to the log in a state directory for something done where the
+// server's data is. The server may be running: a line is written at once.
+func Note(dir string, args []string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
+	l, err := openAudit(dir)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	defer func() { _ = f.Close() }()
-	names := map[string]string{}
-	for in := bufio.NewReader(f); ; {
-		line, err := in.ReadBytes('\n')
-		var e auditEntry
-		if json.Unmarshal(line, &e) == nil && e.Error == "" && slices.Equal(e.Args, []string{"sign-in"}) {
-			names[e.Account] = nameOf(e.Account, e.Actor)
-		}
-		if errors.Is(err, io.EOF) {
-			return names, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
+	defer func() { _ = l.f.Close() }()
+	l.add(time.Now(), auditEntry{Actor: "server", Via: "server", Args: args}, nil)
+	return nil
 }
 
 // add writes an entry. The change it describes is already made, so a failure

@@ -61,6 +61,14 @@ const appID = 0x7461736b // "task"
 // in, by what the identity provider calls them, with the name of the last time;
 // one without an account is a name from an import. The number is what an item
 // says, and a record never does: names change.
+//
+// Version 5 tells a person from the logins they have. person is somebody by a
+// number of our own, with a name that is theirs to change, and active says
+// whether they may use the server; one from an import may not, and has no login.
+// identity is what an identity provider calls them. Version 4 did not say which
+// provider that was, so such a login has none until the server starts with it
+// (Adopt). Nor did it know who was let in: nobody is, until somebody says so.
+// Rebuilding person needs nobody to point to it meanwhile.
 var migrations = []string{`
 CREATE TABLE project (
 	id       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -145,6 +153,29 @@ CREATE TABLE person (
 ) STRICT;
 CREATE UNIQUE INDEX person_name ON person (name) WHERE account IS NULL;
 ALTER TABLE item ADD COLUMN assignee INTEGER REFERENCES person (id);
+`, `
+CREATE TABLE identity (
+	issuer  TEXT NOT NULL,
+	subject TEXT NOT NULL CHECK (subject <> ''),
+	person  INTEGER NOT NULL REFERENCES person (id),
+	PRIMARY KEY (issuer, subject)
+) STRICT;
+CREATE TABLE person_4 AS SELECT id, account, name FROM person;
+CREATE TABLE item_4 AS SELECT id, assignee FROM item WHERE assignee IS NOT NULL;
+UPDATE item SET assignee = NULL WHERE assignee IS NOT NULL;
+DROP TABLE person;
+CREATE TABLE person (
+	id     INTEGER PRIMARY KEY AUTOINCREMENT,
+	name   TEXT NOT NULL CHECK (name <> ''),
+	active INTEGER NOT NULL DEFAULT 0 CHECK (active IN (0, 1))
+) STRICT;
+INSERT INTO person (id, name) SELECT id, name FROM person_4 ORDER BY id;
+DELETE FROM sqlite_sequence WHERE name = 'person' AND seq = 0;
+INSERT INTO identity (issuer, subject, person) SELECT '', account, id FROM person_4 WHERE account IS NOT NULL;
+UPDATE item SET assignee = item_4.assignee FROM item_4 WHERE item_4.id = item.id;
+DROP TABLE item_4;
+DROP TABLE person_4;
+CREATE INDEX identity_person ON identity (person);
 `}
 
 // DB is an open database. What it holds is read and changed through a View,

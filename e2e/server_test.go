@@ -64,10 +64,11 @@ func servedDemo(t *testing.T) (server *repo, client *repo, url string, id func(s
 		}
 		return became[old]
 	}
+	want(t, server.tr("server", "user", "add", "7", "--name", "robin", "--data", server.dir, "--issuer", "http://127.0.0.1:1"), "user 1, robin: access yes")
 	addr := freeAddr(t)
 	url = "http://" + addr
 	c := exec.Command(bin, "server", "--url", url, "--listen", addr, "--data", server.dir, "--issuer", "http://127.0.0.1:1",
-		"--client-id", "x", "--client-secret-file", filepath.Join(state, "secret"), "--account", "7")
+		"--client-id", "x", "--client-secret-file", filepath.Join(state, "secret"))
 	c.Env = server.env
 	c.Stdout, c.Stderr = os.Stderr, os.Stderr
 	if err := c.Start(); err != nil {
@@ -165,7 +166,7 @@ func TestServerRunsTheSameCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want(t, string(log), `"account":"7","token":"a","actor":"robin (laptop)","via":"command","project":"SHOP","args":["done","`+id("CO-005")+`"`)
+	want(t, string(log), `"user":1,"token":"a","actor":"robin (laptop)","via":"command","project":"SHOP","args":["done","`+id("CO-005")+`"`)
 	if strings.Contains(string(log), `"args":["list"`) {
 		t.Error("the log of changes holds reads")
 	}
@@ -308,12 +309,25 @@ func TestSetupAndBrowserLogin(t *testing.T) {
 	full := []string{"server", "setup", "--url", server, "--listen", addr, "--issuer", idp.URL, "--client-id", "taskroll-client", "--client-secret-file", secret}
 	want(t, r.tr(full...),
 		"made a database", server+"/login/callback", "nobody may sign in yet")
-	want(t, r.tr("server", "setup", "--account", "7"), "wrote "+filepath.Join(home, "server.json"))
+	want(t, r.tr("server", "user", "list"), "0 user(s)")
+	want(t, r.tr("server", "user", "add", "7"), "user 1, account 1: access yes, logins: 7 at "+idp.URL)
+	want(t, r.fails("server", "user", "add", "7"), "is that of user 1")
+	want(t, r.tr("server", "user", "disable", "1"), "access no")
+	want(t, r.tr("server", "user", "enable", "#1"), "access yes")
+	want(t, r.tr("server", "user", "link", "1", "a81b", "--issuer", "https://sso.example.com"), "a81b at https://sso.example.com")
+	want(t, r.tr("server", "user", "unlink", "a81b", "--issuer", "https://sso.example.com"), "logins: 7 at "+idp.URL)
+	want(t, r.fails("server", "user", "rename", "2", "x"), "no such user")
+	want(t, r.fails("server", "user", "rename", "robin", "x"), "not the number of a user")
+	noted, err := os.ReadFile(filepath.Join(home, "data", "server", "audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want(t, string(noted), `"via":"server","args":["user add","7","`+idp.URL+`"]`, `["user disable","1"]`)
 	settings, err := os.ReadFile(filepath.Join(home, "server.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want(t, string(settings), `"issuer": "`+idp.URL+`"`, `"client_id": "taskroll-client"`, `"7"`)
+	want(t, string(settings), `"issuer": "`+idp.URL+`"`, `"client_id": "taskroll-client"`)
 	if strings.Contains(string(settings), "s3cret") {
 		t.Error("the settings hold the client secret")
 	}
@@ -489,7 +503,8 @@ func TestLoginIsNotPassedOn(t *testing.T) {
 	if err := os.WriteFile(secret, []byte("s3cret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	genuine.tr("server", "setup", "--url", server, "--listen", addr, "--issuer", idp.URL, "--client-id", "taskroll-client", "--client-secret-file", secret, "--account", "7")
+	genuine.tr("server", "setup", "--url", server, "--listen", addr, "--issuer", idp.URL, "--client-id", "taskroll-client", "--client-secret-file", secret)
+	genuine.tr("server", "user", "add", "7")
 	genuine.startServer(server)
 
 	var traded atomic.Bool

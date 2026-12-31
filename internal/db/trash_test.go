@@ -153,7 +153,7 @@ func migrationLosesNothing(t *testing.T, from string) {
 	for _, key := range []string{"SHOP", "API", "OPS"} {
 		sameTrees(t, tree(t, filepath.Join("testdata", from, key)), tree(t, export(t, d, key)))
 	}
-	v := d.For("7", anyone)
+	v := d.For(7, anyone)
 	if it, x := item(t, v, "SHOP-29"); it.ID != "OPS-3" || !slices.Equal(x.Former(it.ID), []string{"API-5", "SHOP-29"}) {
 		t.Errorf("by its first id: %+v, formerly %v", it, x.Former(it.ID))
 	}
@@ -445,7 +445,7 @@ func TestExportWithTrash(t *testing.T) {
 	if _, err := d2.Import("SHOP", dir, "", anyone, nil); err != nil {
 		t.Fatal(err)
 	}
-	if it, x := item(t, d2.For("7", anyone), "SHOP-4"); !slices.Equal(it.Depends, []string{"SHOP-3"}) || x.Ready(it) {
+	if it, x := item(t, d2.For(7, anyone), "SHOP-4"); !slices.Equal(it.Depends, []string{"SHOP-3"}) || x.Ready(it) {
 		t.Errorf("%+v", it)
 	}
 	sameTrees(t, tree(t, dir), tree(t, export(t, d2, "SHOP")))
@@ -458,8 +458,8 @@ func TestExportWithTrash(t *testing.T) {
 func TestHiddenTrash(t *testing.T) {
 	t.Parallel()
 	d, _ := two(t)
-	all := d.For("7", anyone)
-	some := d.Board("8", func(_, key string) bool { return key != "SHOP" })
+	all := d.For(7, anyone)
+	some := d.Board(8, func(_ int, key string) bool { return key != "SHOP" })
 	id := add(t, d, "API", taskroll.NewTask{Title: "waits", Depends: []string{"SHOP-2"}})
 	del(t, all, "SHOP-2")
 	if it, x := item(t, some.View, id); !x.Ready(it) || len(it.Depends) != 0 {
@@ -503,7 +503,7 @@ func TestHiddenTrash(t *testing.T) {
 func TestDeleteProject(t *testing.T) {
 	t.Parallel()
 	d, _ := two(t)
-	b := d.Board("7", anyone)
+	b := d.Board(7, anyone)
 	move := func(id, to string) string {
 		t.Helper()
 		it, err := b.Move("ana", id, to, taskroll.Edit{Epic: to + "-1"})
@@ -613,7 +613,7 @@ func TestDeleteProject(t *testing.T) {
 func TestDeleteProjectWithForeignIDs(t *testing.T) {
 	t.Parallel()
 	d, _ := two(t)
-	b := d.Board("7", anyone)
+	b := d.Board(7, anyone)
 	for _, id := range []string{"API-9", "OLD-4"} {
 		if _, err := d.sql.Exec(`INSERT INTO issued SELECT ?, id FROM item WHERE key = 'SHOP-2'`, id); err != nil {
 			t.Fatal(err)
@@ -660,7 +660,7 @@ func TestDeleteProjectWithForeignIDs(t *testing.T) {
 func TestReusedKeyIsAnotherProject(t *testing.T) {
 	t.Parallel()
 	d, _ := two(t)
-	b := d.Board("7", anyone)
+	b := d.Board(7, anyone)
 	old := mustProject(t, d, "SHOP")
 	if _, err := b.DeleteProject("SHOP", "SHOP"); err != nil {
 		t.Fatal(err)
@@ -687,7 +687,7 @@ func TestReusedKeyIsAnotherProject(t *testing.T) {
 func TestDeleteAmongOtherWrites(t *testing.T) {
 	t.Parallel()
 	d, _ := two(t)
-	b := d.Board("7", anyone)
+	b := d.Board(7, anyone)
 	id := add(t, d, "SHOP", taskroll.NewTask{Title: "busy", Depends: []string{"API-2"}})
 	expected := func(err error) bool {
 		var item *taskroll.NoItemError

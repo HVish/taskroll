@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/hvish/taskroll/internal/db"
 	"github.com/hvish/taskroll/internal/oidctest"
 )
 
@@ -27,7 +28,7 @@ type hostedFixture struct {
 	h    *Hosted
 	url  string
 	data string
-	name string // what the database has for the account
+	db   *db.DB
 }
 
 func hosted(t *testing.T) *hostedFixture {
@@ -35,12 +36,20 @@ func hosted(t *testing.T) *hostedFixture {
 	p := oidctest.New(t)
 	local, _ := fixture(t)
 	f := &hostedFixture{Provider: p, data: filepath.Join(t.TempDir(), "server")}
+	users, err := db.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = users.Close() })
+	if _, err := users.AddUser(db.Identity{Issuer: p.URL, Subject: "7"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	f.db = users
 	srv := httptest.NewUnstartedServer(nil)
 	f.url = "http://" + srv.Listener.Addr().String()
-	h, err := NewHosted(HostedConfig{URL: f.url, Issuer: p.URL, ClientID: "taskroll-client", ClientSecret: "s3cret", Accounts: []string{"7"},
-		State: f.data, Projects: func(string) Projects { return local.projects(session{}) }, Check: func() error { return nil }, SignedIn: func(_, name string) (string, error) { return name, nil },
-		Name: func(string) (string, error) { return f.name, nil },
-		Run: func(_, actor string, req CommandRequest) (Ran, error) {
+	h, err := NewHosted(HostedConfig{URL: f.url, Issuer: p.URL, ClientID: "taskroll-client", ClientSecret: "s3cret",
+		State: f.data, Projects: func(int) Projects { return local.projects(session{}) }, Check: func() error { return nil }, Users: users,
+		Run: func(_ int, actor string, req CommandRequest) (Ran, error) {
 			return Ran{Output: actor + ": " + strings.Join(req.Args, " "), Write: req.Args[0] != "list"}, nil
 		}})
 	if err != nil {
@@ -269,15 +278,29 @@ func TestHostedTokens(t *testing.T) {
 	if status, body := post(t, http.DefaultClient, command, `{"args":["done","D-001"]}`, bearer); status != 200 || !strings.Contains(body, "robin (laptop): done D-001") {
 		t.Errorf("command: %d %s", status, body)
 	}
-	// Whoever it belongs to goes by the name of now, and never by what an older
-	// release kept with the token: an address, or the provider's id.
-	for _, c := range []struct{ kept, now, want string }{{"robin", "alex", "alex"}, {"kim@example.com", "Kim", "Kim"}, {"kim@example.com", "", "unnamed account"}, {"7", "", "unnamed account"}, {"account 3", "", "unnamed account"}} {
-		f.h.tokens.all[0].User, f.name = c.kept, c.now
-		if status, body := post(t, http.DefaultClient, command, `{"args":["list"]}`, bearer); status != 200 || !strings.Contains(body, `"`+c.want+` (laptop): list`) {
-			t.Errorf("%+v: %d %s", c, status, body)
+	// Whoever it belongs to goes by the name of now, which they change on the
+	// board; the next sign-in does not bring the provider's back.
+	if status, body := post(t, c, f.url+"/api/me", `{"name":" Alex  Berg "}`, write); status != 200 || !strings.Contains(body, `"Alex Berg"`) {
+		t.Errorf("a new name: %d %s", status, body)
+	}
+	for _, bad := range []string{`{"name":""}`, `{"name":"alex@example.com"}`, `{"name":"me"}`} {
+		if status, _ := post(t, c, f.url+"/api/me", bad, write); status != http.StatusUnprocessableEntity {
+			t.Errorf("%s: %d", bad, status)
 		}
 	}
-	f.name = ""
+	if status, _ := post(t, c, f.url+"/api/me", `{"name":"x"}`, nil); status != http.StatusForbidden {
+		t.Errorf("a name from another site: %d", status)
+	}
+	again := browser(t)
+	get(t, again, f.url+"/")
+	for _, b := range []*http.Client{c, again} {
+		if _, meta, _ := get(t, b, f.url+"/api/meta"); !strings.Contains(meta, `"actor":"Alex Berg"`) {
+			t.Errorf("meta: %s", meta)
+		}
+	}
+	if status, body := post(t, http.DefaultClient, command, `{"args":["list"]}`, bearer); status != 200 || !strings.Contains(body, `"Alex Berg (laptop): list`) {
+		t.Errorf("%d %s", status, body)
+	}
 	// A token runs commands and nothing else, and a session never does.
 	if status, _ := post(t, http.DefaultClient, f.url+"/api/tokens", `{"name":"more"}`, bearer); status != http.StatusUnauthorized {
 		t.Errorf("a token made a token: %d", status)
@@ -288,7 +311,7 @@ func TestHostedTokens(t *testing.T) {
 	if status, _ := post(t, http.DefaultClient, command, `{"args":["list"]}`, map[string]string{"Authorization": "Bearer "}); status != http.StatusUnauthorized {
 		t.Errorf("an empty token: %d", status)
 	}
-	// It survives a restart, and stops with its account or its revocation.
+	// It survives a restart, and stops with its user or its revocation.
 	if _, err := NewHosted(f.h.cfg); err == nil || !strings.Contains(err.Error(), "another server") {
 		t.Errorf("two servers on one directory: %v", err)
 	}
@@ -300,11 +323,18 @@ func TestHostedTokens(t *testing.T) {
 	if _, ok := next.tokens.use(made.Token, time.Now()); !ok {
 		t.Error("a restart lost the token")
 	}
-	f.h.cfg.Accounts = []string{"9"}
-	if status, _ := post(t, http.DefaultClient, command, `{"args":["list"]}`, bearer); status != http.StatusUnauthorized {
-		t.Errorf("after its account lost access: %d", status)
+	if _, err := f.db.SetActive(1, false); err != nil {
+		t.Fatal(err)
 	}
-	f.h.cfg.Accounts = []string{"7"}
+	if status, _ := post(t, http.DefaultClient, command, `{"args":["list"]}`, bearer); status != http.StatusUnauthorized {
+		t.Errorf("after its user was stopped: %d", status)
+	}
+	if status, _, _ := get(t, c, f.url+"/api/items"); status != http.StatusUnauthorized {
+		t.Errorf("a session of one who was stopped: %d", status)
+	}
+	if _, err := f.db.SetActive(1, true); err != nil {
+		t.Fatal(err)
+	}
 	if status, _ := post(t, c, f.url+"/api/tokens/"+made.ID+"/revoke", `{}`, write); status != 200 {
 		t.Errorf("revoke: %d", status)
 	}
@@ -514,10 +544,89 @@ func TestReturnTo(t *testing.T) {
 	}
 }
 
-// With no account listed the server runs, and admits nobody.
-func TestHostedNoAccounts(t *testing.T) {
+// A session is of one login: it ends when that is somebody else's, or nobody's.
+func TestHostedUnlink(t *testing.T) {
 	f := hosted(t)
-	f.h.cfg.Accounts = nil
+	c := browser(t)
+	get(t, c, f.url+"/")
+	login := db.Identity{Issuer: f.URL, Subject: "7"}
+	if _, err := f.db.Unlink(login); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, _ := get(t, c, f.url+"/api/items"); status != http.StatusUnauthorized {
+		t.Errorf("without its login: %d", status)
+	}
+	if _, err := f.db.AddUser(login, "kim"); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, _ := get(t, c, f.url+"/api/items"); status != http.StatusUnauthorized {
+		t.Errorf("as somebody else: %d", status)
+	}
+}
+
+// The same id at another provider opens nothing: no page and no old token.
+func TestHostedAnotherProvider(t *testing.T) {
+	f := hosted(t)
+	other := oidctest.New(t)
+	raw := `[{"id":"a","name":"old","created":"2026-10-01T00:00:00Z","hash":"` + hashOf("taskroll_x") + `","account":"7","user":"robin"}]`
+	f.h.Close()
+	if err := os.WriteFile(filepath.Join(f.data, "tokens.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.h.cfg.Issuer, f.h.provider = other.URL, discovery{}
+	next, err := NewHosted(f.h.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	if _, ok := next.tokens.use("taskroll_x", time.Now()); ok {
+		t.Error("a token of the old provider's account is somebody's at the new one")
+	}
+	if status, body, _ := get(t, browser(t), f.url+"/"); status != http.StatusForbidden || !strings.Contains(body, "account id <code>7</code>") {
+		t.Errorf("%d %s", status, body)
+	}
+	if _, err := f.db.Link(1, db.Identity{Issuer: other.URL, Subject: "7"}); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, _ := get(t, browser(t), f.url+"/"); status != http.StatusOK {
+		t.Errorf("once linked: %d", status)
+	}
+}
+
+// The tokens of an earlier release go on, by the user they are of.
+func TestTokensOfAnEarlierRelease(t *testing.T) {
+	f := hosted(t)
+	f.h.Close()
+	path := filepath.Join(f.data, "tokens.json")
+	raw := `[{"id":"a","name":"old","created":"2026-10-01T00:00:00Z","hash":"` + hashOf("taskroll_x") + `","account":"7","user":"robin"},
+		{"id":"b","name":"off","created":"2026-10-01T00:00:00Z","hash":"` + hashOf("taskroll_y") + `","account":"8","user":"kim"}]`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		next, err := NewHosted(f.h.cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := next.tokens.use("taskroll_x", time.Now()); !ok || got.User != 1 {
+			t.Errorf("%+v %v", got, ok)
+		}
+		if _, ok := next.tokens.use("taskroll_y", time.Now()); ok {
+			t.Error("a token of nobody works")
+		}
+		next.Close()
+	}
+	if now, err := os.ReadFile(path); err != nil || strings.Contains(string(now), "account") || strings.Contains(string(now), "robin") {
+		t.Errorf("%s %v", now, err)
+	}
+}
+
+// With no user the server runs, and admits nobody.
+func TestHostedNoUsers(t *testing.T) {
+	f := hosted(t)
+	if _, err := f.db.SetActive(1, false); err != nil {
+		t.Fatal(err)
+	}
 	if status, body, _ := get(t, browser(t), f.url+"/"); status != http.StatusForbidden || !strings.Contains(body, "account id <code>7</code>") {
 		t.Errorf("%d %s", status, body)
 	}

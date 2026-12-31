@@ -258,7 +258,7 @@ func holds(tx *sql.Tx, p project) (h Holds, err error) {
 type Board struct{ *View }
 
 // Board returns the board's view of an account under a rule.
-func (d *DB) Board(account string, may Access) Board { return Board{d.For(account, may)} }
+func (d *DB) Board(user int, may Access) Board { return Board{d.For(user, may)} }
 
 // DeleteProject deletes a project and all it holds, for good, and says how
 // much that was. typed is the key as somebody typed it to confirm.
