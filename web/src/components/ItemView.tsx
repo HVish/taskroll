@@ -51,12 +51,12 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-const moment = (at: string) => new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+const dateTime = (at: string) => new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 // A day has no time zone; without a time it would be read as midnight in UTC.
 const day = (date: string) => new Date(date + "T00:00").toLocaleDateString(undefined, { dateStyle: "medium" });
 
 function stamp(at?: string, by?: string) {
-  const when = at ? moment(at) : "";
+  const when = at ? dateTime(at) : "";
   return [when, by && "by " + by].filter(Boolean).join(" ");
 }
 
@@ -464,7 +464,7 @@ function Comments({ row, actor, setRow, onChanged, onError }: PartProps & { acto
               <p className="mb-1 pt-2 text-sm">
                 <span className="font-medium">{c.author ?? "unknown"}</span>{" "}
                 <time dateTime={c.at ?? c.date} className="ml-1 text-xs text-muted-foreground">
-                  {c.at ? moment(c.at) : day(c.date)}
+                  {c.at ? dateTime(c.at) : day(c.date)}
                 </time>
               </p>
               <Markdown text={c.body} />
