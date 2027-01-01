@@ -293,3 +293,46 @@ func TestDuplicateKeysAreRefused(t *testing.T) {
 		t.Errorf("settings: %v", err)
 	}
 }
+
+// Within format 2 a later minor may add an optional key to the records. This
+// build stops on a record that has one, says how to upgrade and writes
+// nothing, so such a key needs no new major.
+func TestRecordKeyOfALaterMinor(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(filepath.Join("testdata", "format-2"))); err != nil {
+		t.Fatal(err)
+	}
+	edit := func(name, old, now string) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		raw, err := os.ReadFile(p)
+		if err != nil || !strings.Contains(string(raw), old) {
+			t.Fatalf("%s has no %s: %v", name, old, err)
+		}
+		next := strings.Replace(string(raw), old, now, 1)
+		if err := os.WriteFile(p, []byte(next), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return next
+	}
+	edit("taskroll.json", `"format": 2`, `"format": "2.99"`)
+	comment := func() error {
+		p, err := OpenProject(dir)
+		if err != nil {
+			return err
+		}
+		_, err = p.Store("ana").Comment("SHOP-2", "x")
+		return err
+	}
+	if err := comment(); err != nil {
+		t.Fatalf("a later minor without a new key: %v", err)
+	}
+	record := filepath.Join("data", "SHOP-1.jsonl")
+	want := edit(record, `{"id":"SHOP-2",`, `{"id":"SHOP-2","due":"2027-02-01",`)
+	if err := comment(); err == nil || !strings.Contains(err.Error(), `unknown field "due"`) || !strings.Contains(err.Error(), UpgradeCommand) {
+		t.Errorf("a new key: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, record)); err != nil || string(got) != want {
+		t.Errorf("the file was changed: %v", err)
+	}
+}

@@ -240,6 +240,11 @@ func TestElsewhereIDs(t *testing.T) {
 	}
 	run(repo, "init", "-q", "-b", "main")
 	write(data, task("D-001", "a"))
+	// The tracker's own README gives examples, which are nobody's ids.
+	readme := []byte("taskroll done D-009\n")
+	if err := os.WriteFile(filepath.Join(repo, "docs", "tasks", "README.md"), readme, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	run(repo, "add", ".")
 	run(repo, "commit", "-q", "-m", "one")
 	run(repo, "checkout", "-q", "-b", "side")
@@ -258,6 +263,9 @@ func TestElsewhereIDs(t *testing.T) {
 		if !got[id] {
 			t.Errorf("%s not seen; got %v", id, got)
 		}
+	}
+	if got["D-009"] {
+		t.Error("an example in the README counts as an id")
 	}
 
 	if got, err := ElsewhereIDs(t.TempDir()); err != nil || len(got) != 0 {

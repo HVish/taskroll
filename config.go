@@ -158,7 +158,7 @@ func Init(root string, cfg Config) (string, error) {
 	if err := os.MkdirAll(DataDir(dir), 0o755); err != nil {
 		return "", err
 	}
-	readme := filepath.Join(dir, "README.md")
+	readme := filepath.Join(dir, readmeFile)
 	if _, err := os.Stat(readme); os.IsNotExist(err) {
 		if err := os.WriteFile(readme, []byte(readmeTemplate), 0o644); err != nil {
 			return "", err
@@ -185,6 +185,9 @@ func Init(root string, cfg Config) (string, error) {
 	}
 	return dir, nil
 }
+
+// readmeFile is for people and agents; no command reads it.
+const readmeFile = "README.md"
 
 const readmeTemplate = `# Tasks
 
