@@ -2,7 +2,13 @@
 
 A work tracker kept in git. Epics, tasks and entries are JSONL records in the repository; the markdown people read is generated from them; every change goes through the CLI, which validates it, stamps who made it and when, and regenerates the views under a lock. It is built for a team of people and AI agents working in one repository, often in parallel branches and worktrees.
 
-![The taskroll board, showing the demo project: To do, In progress, In review and Done columns of task cards with sizes, epics, labels and ready or blocked badges](docs/images/board.jpg)
+![The board of a project on a server: To do, In progress, In review and Done columns of task cards with sizes, epics, labels, assignees and ready or blocked badges](docs/images/board.jpg)
+
+| A task, with its comments | Epics and their progress | The list, in the dark theme |
+|---|---|---|
+| ![A task's page: the description, comments by three people, and its status, assignee, size, epic and dependencies at the side](docs/images/item.jpg) | ![The Epics view: each epic with a progress bar, opened to its tasks and their status](docs/images/epics.jpg) | ![The list of a project's tasks in the dark theme, with status, epic, size and assignee](docs/images/list-dark.jpg) |
+
+The pictures are of a [server](#hosting-trackers) with the sample project. A tracker in a repository has the same views, without projects and assignees.
 
 ## Try it
 
