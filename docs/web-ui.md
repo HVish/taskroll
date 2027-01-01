@@ -1,13 +1,13 @@
 # The web UI
 
-The same board for a tracker in a repository and for one on a [server](server.md).
+The board for a tracker in a repository and for one on a [server](server.md), which adds projects, assignees and the trash.
 
 ```sh
 taskroll serve             # prints http://127.0.0.1:PORT/?token=...; open that URL
 ```
 
 - **Board, List and Epics**, as tabs. Drag a card to change its status; the Done column shows the last 14 days unless you ask for all. Epics shows how far each one is, and a row opens to its tasks. The sidebar lists the open epics; the button beside one shows only its tasks on the board or list. On a server it also lists the [projects](projects.md).
-- **An item** opens in a dialog, in a panel beside the view, or on a page of its own at `/items/PAY-002`; the button at its top right changes which, and `⌘` or `Ctrl` and a click opens a new tab. Drag the dividers to resize the sidebar, the panel and the details. Click its title, description, size, epic, labels or dependencies to change them. If somebody changed the same field while you were editing, nothing is overwritten: you see their version beside yours and choose.
+- **An item** opens in a dialog, in a panel beside the view, or on a page of its own at `/items/CARD-002`; the button at its top right changes which, and `⌘` or `Ctrl` and a click opens a new tab. Drag the dividers to resize the sidebar, the panel and the details. Click its title, description, size, epic, labels or dependencies to change them. If somebody changed the same field while you were editing, nothing is overwritten: you see their version beside yours and choose.
 - **Finding things.** `⌘K` or `Ctrl-K` searches ids and titles. The filters are in the page's address, so a filtered view can be linked, and survives a reload and Back.
 - **An epic** opens the same way, from its name anywhere or at `/items/epic-0-payments`: its title, description and comments, and under "Child items" how far it is and each task with its status, which you can change there. Add a task with only a title, or with "All fields". Dropped tasks stay in the list and are not counted. "Show on board" leads to the board with its tasks only.
 - **The path** above an item is made of links: its project's board, its epic, and its own page.

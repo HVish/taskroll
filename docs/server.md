@@ -76,7 +76,7 @@ taskroll server user disable 2                   # stop somebody, at once; enabl
 taskroll server user link 1 a81b --issuer https://sso.example.com
 ```
 
-These commands run where the server's data is, also while it runs. Whoever can write there is the administrator; there is no other. In a container, give `--data` and `--issuer`, as for the server.
+These commands run where the server's data is, also while it runs. Whoever can write there is the administrator; there is no other. Everybody you add sees and changes [every project](projects.md#projects), and can [delete one for good](projects.md#deleting) on the board. In a container, give `--data` and `--issuer`, as for the server.
 
 - **A user is a number, a name and one or more logins.** Tasks, access tokens and access go by the number, so they stay when the name or the login changes.
 - **A login is a provider and its own id for somebody** (`sub`). The same id at another provider is somebody else. Nothing is linked by a name or an e-mail address, which can be given to another person.
@@ -105,4 +105,4 @@ Run both where the server's data is. Import gives every record of a repository's
 
 An export is a tracker of [format 2](compatibility.md), with the same ids. Put it in a repository, point `.taskroll.json` at it, and it goes on from there with every command; or import it into a server under the same key.
 
-It is a snapshot of one project, not a backup: it has no tokens and no log, and what is archived is in it only as the archive's lines, without comments or former ids. What is in the [trash](projects.md#deleting) is left out, and its numbers stay spent. Back up the [data directory](server.md) for that. To take several projects elsewhere use `--all`, which writes them as of one moment; between two single exports a task can move, and be in both or in neither.
+It is a snapshot of one project, not a backup: it has no tokens and no log, and what is archived is in it only as the archive's lines, without comments or former ids. What is in the [trash](projects.md#deleting) is left out, and its numbers stay spent. Back up the [data directory](#backup) for that. To take several projects elsewhere use `--all`, which writes them as of one moment; between two single exports a task can move, and be in both or in neither.

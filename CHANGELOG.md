@@ -4,7 +4,7 @@
 
 Formats 1.2 and 2, record schemas 1 and 2. A tracker kept in its repository is unchanged, and stays format 1. A repository that names a server needs this release on every machine: earlier ones stop on its `.taskroll.json` with an unknown `server` key.
 
-- `taskroll server` hosts a tracker for several people and machines: the board with OpenID Connect sign-in for the users you add, access tokens for the commands, a link per item (`/SHOP-12`) and a log of every change. See "Hosting trackers" in the README.
+- `taskroll server` hosts a tracker for several people and machines: the board with OpenID Connect sign-in for the users you add, access tokens for the commands, a link per item (`/SHOP-12`) and a log of every change. See [Server](docs/server.md).
 - A server holds many projects, each with a key and a name, created and renamed on the board or with `taskroll project`. `"project"` in `.taskroll.json`, written by `init --project`, is the one a repository adds to; `--project` names another for one command. The board lists them, and shows one or all together.
 - On a server the board creates epics too, and changes their title and description, so a new project needs no command. A board of a repository leaves epics to `taskroll epic new`.
 - In a project every id is `KEY-N`, epics included, and is not given out twice. `edit --project KEY --epic ID` moves a task to another project; its old ids lead to it. Dependencies work across projects.

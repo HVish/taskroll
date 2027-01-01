@@ -16,4 +16,12 @@ Install taskroll once per machine and upgrade it whenever you like: a newer rele
 
 ## Releases
 
+A published release has binaries. Download the one for your machine from the [latest release](https://github.com/hvish/taskroll/releases/latest) (`darwin` is macOS, `amd64` is Intel):
+
+```sh
+f=taskroll-darwin-arm64             # or darwin-amd64, linux-arm64, linux-amd64
+curl -fLO "https://github.com/hvish/taskroll/releases/latest/download/{$f,checksums.txt}"
+grep "$f\$" checksums.txt | shasum -a 256 -c && sudo install -m 755 "$f" /usr/local/bin/taskroll
+```
+
 Tags are `vX.Y.Z`; pushing one builds the binaries with `.github/scripts/build-release.sh` and publishes them, with their checksums, as a GitHub release. [CHANGELOG.md](../CHANGELOG.md) records each release. A change to the record format bumps `SchemaVersion`, the schema's `$id` and `FormatMajor`; a new optional setting bumps `FormatMinor` and the release's minor version.
