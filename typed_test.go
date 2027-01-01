@@ -16,8 +16,8 @@ import (
 // it.
 func TestMapText(t *testing.T) {
 	values := []string{ // each has a shape of its own, which no id in words has
-		"ID", "Type", "Status", "Size", "Labels", "Component", "Assignee.Name", "Order", "Done", "CreatedAt", "CreatedBy", "ClosedAt", "ClosedBy", "Archived", "ArchivedFile",
-		"Comments.Date", "Comments.At", "Comments.Author",
+		"ID", "Type", "Status", "Size", "Labels", "Component", "Assignee.Name", "Order", "Done", "CreatedAt", "CreatedBy.Name", "ClosedAt", "ClosedBy.Name", "Archived", "ArchivedFile",
+		"Comments.Date", "Comments.At", "Comments.Author.Name",
 	}
 	places := map[string]string{} // the word put into each place
 	var fill func(v reflect.Value, path string)
@@ -251,5 +251,19 @@ func TestBurndownMax(t *testing.T) {
 	o := BurndownOptions{GroupBy: GroupWeek, From: "2026-01-05", To: "2026-01-18", Max: 2}
 	if rep, err := p.Burndown(o); err != nil || len(rep.Rows) != 2 {
 		t.Errorf("%+v %v", rep, err)
+	}
+}
+
+// A name is written as the rest of a record is: no HTML is escaped, so a file
+// with one stays as it is.
+func TestNamesInARecord(t *testing.T) {
+	line := `{"id":"SHOP-2","type":"task","status":"done","title":"a & b","done":"2026-10-01","created_by":"Tom & Ann","closed_at":"2026-10-01T10:00:00Z","closed_by":"<Ann>","comments":[{"date":"2026-10-01","author":"R&D \u003e","body":"x"}]}` + "\n"
+	line = strings.ReplaceAll(line, `\u003e`, ">")
+	f, err := Decode("x", []byte(line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Encode(f); err != nil || string(got) != line {
+		t.Errorf("%v\n%s\nis now\n%s", err, line, got)
 	}
 }

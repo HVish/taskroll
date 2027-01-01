@@ -198,7 +198,7 @@ func TestReorderRefuses(t *testing.T) {
 	if _, err := v.Move("ana", "SHOP-5", "API", taskroll.Edit{Epic: "API-1"}); err != nil {
 		t.Fatal(err)
 	}
-	seen := d.For(7, func(_ int, key string) bool { return key != "HID" })
+	seen := d.For(0, func(_ int, key string) bool { return key != "HID" })
 	before, was := dump(t, d.sql), ranks(t, d)
 	for _, c := range []struct {
 		id   string
@@ -480,7 +480,7 @@ func TestExportKeepsTheOrder(t *testing.T) {
 	if _, err := back.Import("SHOP", dir, "", anyone, nil); err != nil {
 		t.Fatal(err)
 	}
-	bv := back.For(7, anyone)
+	bv := back.For(0, anyone)
 	if epicsIn(t, bv, "SHOP") != "SHOP-9 SHOP-1 SHOP-7" || tasksOf(t, bv, "SHOP-1") != "SHOP-2 SHOP-6 SHOP-3 SHOP-4 SHOP-5" {
 		t.Errorf("%s; %s", epicsIn(t, bv, "SHOP"), tasksOf(t, bv, "SHOP-1"))
 	}
@@ -501,7 +501,7 @@ func TestMigrationKeepsTheOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	v := d.For(7, anyone)
+	v := d.For(0, anyone)
 	if have := epicsIn(t, v, "OPS"); have != "OPS-1 OPS-4 OPS-6 OPS-7 OPS-8 OPS-9 OPS-10 OPS-11 OPS-12 OPS-13 OPS-14" {
 		t.Error(have)
 	}

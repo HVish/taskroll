@@ -35,7 +35,7 @@ func TestMoveBetweenEpics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if it.ID != "A-002" || it.Size != "L" || len(it.Comments) != 1 || it.Comments[0].Body != "Moved from epic-0-a to epic-1-b." || it.Comments[0].Author != "ana" {
+	if it.ID != "A-002" || it.Size != "L" || len(it.Comments) != 1 || it.Comments[0].Body != "Moved from epic-0-a to epic-1-b." || it.Comments[0].Author.Name != "ana" {
 		t.Fatalf("moved: %+v", it)
 	}
 	x, err := p.Index()

@@ -176,7 +176,7 @@ func Merge(base, ours, theirs []byte, opt MergeOptions) (MergeResult, error) {
 		today = time.Now().Format("2006-01-02")
 	}
 	note := func(it *Item, body string) {
-		it.Comments = append(it.Comments, Comment{Date: today, Author: mergeAuthor, Body: body})
+		it.Comments = append(it.Comments, Comment{Date: today, Author: Person{Name: mergeAuthor}, Body: body})
 	}
 	theirVersion := func(it Item) string {
 		return "Their version of the record:\n\n```json\n" + string(encoded(it)) + "\n```"

@@ -278,7 +278,7 @@ func TestHostedTokens(t *testing.T) {
 	}
 	bearer := map[string]string{"Authorization": "Bearer " + made.Token}
 	command := f.url + CommandPath
-	if status, body := post(t, http.DefaultClient, command, `{"args":["done","D-001"]}`, bearer); status != 200 || !strings.Contains(body, "robin (laptop): done D-001") {
+	if status, body := post(t, http.DefaultClient, command, `{"args":["done","D-001"]}`, bearer); status != 200 || !strings.Contains(body, `"robin: done D-001`) {
 		t.Errorf("command: %d %s", status, body)
 	}
 	// Whoever it belongs to goes by the name of now, which they change on the
@@ -301,7 +301,7 @@ func TestHostedTokens(t *testing.T) {
 			t.Errorf("meta: %s", meta)
 		}
 	}
-	if status, body := post(t, http.DefaultClient, command, `{"args":["list"]}`, bearer); status != 200 || !strings.Contains(body, `"Alex Berg (laptop): list`) {
+	if status, body := post(t, http.DefaultClient, command, `{"args":["list"]}`, bearer); status != 200 || !strings.Contains(body, `"Alex Berg: list`) {
 		t.Errorf("%d %s", status, body)
 	}
 	// A token runs commands and nothing else, and a session never does.

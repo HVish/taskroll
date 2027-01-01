@@ -259,7 +259,7 @@ func TestMergeKeyed(t *testing.T) {
 	// A task moved away on one side and changed on the other stays, as one of
 	// its own.
 	left := epic
-	left.Comments = []Comment{{Date: "2026-10-01", Author: "ana", Body: "Moved SHOP-2 to SHOP-9."}}
+	left.Comments = []Comment{{Date: "2026-10-01", Author: Person{Name: "ana"}, Body: "Moved SHOP-2 to SHOP-9."}}
 	changed := a
 	changed.Status = StatusInProgress
 	res, f = merge(base, keyedFile(t, left), keyedFile(t, epic, changed))

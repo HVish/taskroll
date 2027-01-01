@@ -1,6 +1,7 @@
 package taskroll
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,8 +14,8 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// Person is somebody a task can be assigned to: a user of a server. In
-// files, where there are no accounts, it is a name.
+// Person is somebody a task can be assigned to, or who signed something: a
+// user of a server. In files, where there are no accounts, it is a name.
 //
 // The server tells people apart by its own number for the user, which stays
 // when the name changes. What an identity provider calls them is
@@ -48,8 +49,15 @@ func (p Person) Handle() string {
 	return "#" + strconv.Itoa(p.ID)
 }
 
-// MarshalJSON writes a person into a record by name.
-func (p Person) MarshalJSON() ([]byte, error) { return json.Marshal(p.Name) }
+// MarshalJSON writes a person into a record by name. It escapes no HTML, as a
+// record has none escaped; an encoder that is to escape it does so afterwards.
+func (p Person) MarshalJSON() ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	err := enc.Encode(p.Name)
+	return b.Bytes(), err
+}
 
 // UnmarshalJSON reads the name a record has.
 func (p *Person) UnmarshalJSON(raw []byte) error {

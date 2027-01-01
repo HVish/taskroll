@@ -37,7 +37,7 @@ func imported(t *testing.T) (*DB, *taskroll.Project, map[string]string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := d.For(7, anyone).Project("SHOP")
+	p, err := d.For(0, anyone).Project("SHOP")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +196,7 @@ func TestImportNumbers(t *testing.T) {
 		t.Error("imported over a project")
 	}
 	// An archived id stays spent.
-	at, err := d.For(7, anyone).Project("SHOP")
+	at, err := d.For(0, anyone).Project("SHOP")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestImportThenExportIsTheSame(t *testing.T) {
 
 func mustProject(t *testing.T, d *DB, key string) *taskroll.Project {
 	t.Helper()
-	p, err := d.For(7, anyone).Project(key)
+	p, err := d.For(0, anyone).Project(key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +271,7 @@ func TestImportRefuses(t *testing.T) {
 	if _, err := d.Import("SAV", src, "", anyone, func(Imported) error { return errors.New("no") }); err == nil {
 		t.Error("kept what was refused")
 	}
-	if all, err := d.For(7, anyone).Projects(); err != nil || len(all) != 0 {
+	if all, err := d.For(0, anyone).Projects(); err != nil || len(all) != 0 {
 		t.Errorf("a failed import left %d projects %v", len(all), err)
 	}
 	if _, err := d.Import("SAV", src, "", anyone, nil); err != nil {
@@ -299,7 +299,7 @@ func TestImportLeavesNothingBehind(t *testing.T) {
 	if _, err := d.Import("SHOP", src, "", anyone, nil); err == nil || !strings.Contains(err.Error(), "left behind") {
 		t.Errorf("an unknown archive file: %v", err)
 	}
-	if keys, err := d.For(7, anyone).Projects(); err != nil || len(keys) != 0 {
+	if keys, err := d.For(0, anyone).Projects(); err != nil || len(keys) != 0 {
 		t.Errorf("a failed import left %v %v", keys, err)
 	}
 }
@@ -377,7 +377,7 @@ func TestWritesAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = other.Close() }()
-	q, err := other.For(7, anyone).Project("SHOP")
+	q, err := other.For(0, anyone).Project("SHOP")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -478,7 +478,7 @@ func TestOddDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := d.For(7, anyone).NewProject("SHOP", "Shop"); err != nil {
+	if err := d.For(0, anyone).NewProject("SHOP", "Shop"); err != nil {
 		t.Fatal(err)
 	}
 	_ = d.Close()
@@ -486,7 +486,7 @@ func TestOddDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = d.Close() }()
-	if keys, err := d.For(7, anyone).Projects(); err != nil || len(keys) != 1 {
+	if keys, err := d.For(0, anyone).Projects(); err != nil || len(keys) != 1 {
 		t.Errorf("%v %v", keys, err)
 	}
 }

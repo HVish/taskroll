@@ -194,11 +194,11 @@ func TestReadsAndWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	f, i, _ := taskroll.Find(files, "D-001")
-	if it := f.Items[i]; it.Status != taskroll.StatusDone || it.Done != "2026-09-30" || it.ClosedBy != "tester" {
+	if it := f.Items[i]; it.Status != taskroll.StatusDone || it.Done != "2026-09-30" || it.ClosedBy.Name != "tester" {
 		t.Fatalf("D-001: %+v", it)
 	}
 	_, i, _ = taskroll.Find(files, "D-002")
-	if c := f.Items[i].Comments; len(c) != 1 || c[0].Author != "tester" {
+	if c := f.Items[i].Comments; len(c) != 1 || c[0].Author.Name != "tester" {
 		t.Fatalf("D-002 comments: %+v", c)
 	}
 	md, err := os.ReadFile(filepath.Join(dir, "epics", "epic-1-demo.md"))
@@ -409,7 +409,7 @@ func TestEpicAsAnItem(t *testing.T) {
 		}
 	}
 	w = s.do(t, write("/api/items/epic-1-demo/comments", `{"body":"Agreed."}`))
-	if row, _ := answer(t, w); w.Code != http.StatusOK || len(row.Comments) != 1 || row.Comments[0].Author != "tester" || row.Title != "Demonstration" {
+	if row, _ := answer(t, w); w.Code != http.StatusOK || len(row.Comments) != 1 || row.Comments[0].Author.Name != "tester" || row.Title != "Demonstration" {
 		t.Errorf("a comment: %d %s", w.Code, w.Body)
 	}
 	if w := s.do(t, req{method: "GET", path: "/api/items/epic-2-none", cookie: true}); w.Code != http.StatusNotFound {

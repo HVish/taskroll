@@ -682,16 +682,15 @@ func (h *Hosted) command(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusBadRequest, err.Error())
 		return
 	}
-	actor := u.Name + " (" + t.Name + ")"
 	select {
 	case h.running <- struct{}{}:
 		defer func() { <-h.running }()
 	case <-r.Context().Done():
 		return
 	}
-	ran, err := h.cfg.Run(u.ID, actor, req)
+	ran, err := h.cfg.Run(u.ID, u.Name, req)
 	if ran.Write {
-		h.audit.add(h.now(), auditEntry{User: u.ID, Token: t.ID, Actor: actor, Via: "command", Project: ran.Project, Args: slices.Concat(req.Args, ran.Detail)}, err)
+		h.audit.add(h.now(), auditEntry{User: u.ID, Token: t.ID, Actor: u.Name + " (" + t.Name + ")", Via: "command", Project: ran.Project, Args: slices.Concat(req.Args, ran.Detail)}, err)
 	}
 	if err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, CommandReply{Output: ran.Output, Error: err.Error()})

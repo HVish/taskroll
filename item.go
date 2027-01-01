@@ -94,9 +94,9 @@ type Item struct {
 	// first, cycle time the pair CreatedAt to ClosedAt. Records migrated from
 	// markdown have neither creation field: that history was never kept.
 	CreatedAt string `json:"created_at,omitempty"` // RFC 3339, UTC
-	CreatedBy string `json:"created_by,omitempty"`
+	CreatedBy Person `json:"created_by,omitzero"`
 	ClosedAt  string `json:"closed_at,omitempty"` // RFC 3339, UTC; set on done or dropped
-	ClosedBy  string `json:"closed_by,omitempty"`
+	ClosedBy  Person `json:"closed_by,omitzero"`
 
 	// Epic records: the markdown before and after the task list, verbatim.
 	Intro string `json:"intro,omitempty"`
@@ -116,7 +116,7 @@ type Comment struct {
 	// At is when it was made; empty for one from before this was kept.
 	// Record schema 2.
 	At     string `json:"at,omitempty"` // RFC 3339, UTC
-	Author string `json:"author,omitempty"`
+	Author Person `json:"author,omitzero"`
 	Body   string `json:"body"`
 }
 
@@ -243,7 +243,7 @@ func (it Item) validate(schema int) error {
 			}
 		}
 	}
-	if (it.ClosedAt != "" || it.ClosedBy != "") && it.Open() {
+	if (it.ClosedAt != "" || it.ClosedBy != (Person{})) && it.Open() {
 		return fail("is %s but carries a close stamp", it.Status)
 	}
 	for _, l := range it.Labels {

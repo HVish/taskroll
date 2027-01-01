@@ -25,6 +25,7 @@ type Imported struct {
 	Items  int
 	IDs    [][2]string // the old and the new id of each item, when they changed
 	People []ImportedPerson
+	Signed []Signed // what is signed with the name of a user here, and now theirs
 }
 
 // Import copies the tracker directory at dir into a new project. One of
@@ -108,7 +109,7 @@ func (d *DB) Import(key, dir, name string, may Access, ready func(Imported) erro
 		if err != nil {
 			return err
 		}
-		if res.People, err = link(tx, src.files, func(user int) bool { return may(user, key) }); err != nil {
+		if res.People, res.Signed, err = link(tx, src.files, func(user int) bool { return may(user, key) }); err != nil {
 			return err
 		}
 		if err := d.fill(tx, in, src); err != nil {

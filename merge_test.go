@@ -132,7 +132,7 @@ func TestMergeFieldByField(t *testing.T) {
 	b.Fields = map[string]string{"phase": "1"}
 
 	o := b
-	o.Status, o.Done, o.ClosedAt, o.ClosedBy = StatusDone, "2026-09-28", "2026-09-28T10:00:00Z", "ours"
+	o.Status, o.Done, o.ClosedAt, o.ClosedBy = StatusDone, "2026-09-28", "2026-09-28T10:00:00Z", Person{Name: "ours"}
 	o.Labels = []string{"x"} // removed y
 	o.Comments = append(append([]Comment{}, b.Comments...), Comment{Date: "2026-09-28", Body: "ours"})
 
@@ -150,7 +150,7 @@ func TestMergeFieldByField(t *testing.T) {
 		t.Fatalf("conflicts: %v", res.Conflicts)
 	}
 	got := mergedItems(t, res)[0]
-	if got.Status != StatusDone || got.ClosedBy != "ours" || got.Title != "renamed" {
+	if got.Status != StatusDone || got.ClosedBy.Name != "ours" || got.Title != "renamed" {
 		t.Fatalf("scalars: %+v", got)
 	}
 	if strings.Join(got.Labels, ",") != "x,z" {
@@ -170,7 +170,7 @@ func TestMergeConflictKeepsOurs(t *testing.T) {
 	o.Status = StatusInProgress
 	o.Title = "ours"
 	th := b
-	th.Status, th.Done, th.ClosedAt, th.ClosedBy = StatusDone, "2026-09-28", "2026-09-28T10:00:00Z", "them"
+	th.Status, th.Done, th.ClosedAt, th.ClosedBy = StatusDone, "2026-09-28", "2026-09-28T10:00:00Z", Person{Name: "them"}
 	th.Title = "theirs"
 	res, err := Merge(encodeItems(t, b), encodeItems(t, o), encodeItems(t, th), MergeOptions{})
 	if err != nil {
@@ -184,7 +184,7 @@ func TestMergeConflictKeepsOurs(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 	// Their side survives as a comment, so a blind `git add` loses nothing.
-	if len(got.Comments) != 1 || got.Comments[0].Author != mergeAuthor ||
+	if len(got.Comments) != 1 || got.Comments[0].Author.Name != mergeAuthor ||
 		!strings.Contains(got.Comments[0].Body, `"title":"theirs"`) || !strings.Contains(got.Comments[0].Body, `"status":"done"`) {
 		t.Fatalf("comments = %+v", got.Comments)
 	}

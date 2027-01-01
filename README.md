@@ -184,7 +184,7 @@ taskroll list --ready               # and every other command, as before
 
 The project has to exist; [create it](#projects) on the board or with a command.
 
-A machine needs only the server's address, never the provider's details. `login` gives it a token of its own, whose name is recorded with every change it makes; revoking it on the board stops only that one. A token runs the tracker's commands and nothing else. For a machine without a browser, make a token on the board, under your name, and use `taskroll login --paste`. Where nothing can be stored, set `TASKROLL_TOKEN`, and `TASKROLL_SERVER` to the server it is for. `https://tasks.example.com/SHOP-12` opens that item.
+A machine needs only the server's address, never the provider's details. `login` gives it a token of its own, whose name the server's log has with every change it makes; revoking it on the board stops only that one. A token runs the tracker's commands and nothing else. For a machine without a browser, make a token on the board, under your name, and use `taskroll login --paste`. Where nothing can be stored, set `TASKROLL_TOKEN`, and `TASKROLL_SERVER` to the server it is for. `https://tasks.example.com/SHOP-12` opens that item.
 
 What belongs to a machine rather than a repository is in `~/.taskroll`: `tokens.json` for the servers it signed in to, and the server's settings where one runs. Set `TASKROLL_HOME` to keep it elsewhere.
 
@@ -199,7 +199,7 @@ The key and the format stay as they are. Settings that a record would no longer 
 
 **Back up the data directory as a whole.** It holds the tasks (`taskroll.db`), the tokens' hashes (`server/tokens.json`) and the log of every change (`server/audit.jsonl`). A plain copy of a database can catch it in the middle of a write, so copy that file with `sqlite3 taskroll.db ".backup copy.db"`, which is safe while the server runs. Run it where the server runs: a container and its host may not see each other's locks.
 
-**Copy the database before an upgrade.** A new release brings `taskroll.db` up to date when it first opens it, with any command, and an earlier release refuses it from then on. Everybody has to sign in again after a restart, as always. To go back, stop the server, put the copy in its place (without a `taskroll.db-journal` beside it), and run the earlier release; what was written since the copy is lost.
+**Copy the database before an upgrade.** A new release brings `taskroll.db` up to date when it first opens it, with any command, and an earlier release refuses it from then on. So stop the server first. Everybody has to sign in again after a restart, as always. To go back, stop the server, put the copy in its place (without a `taskroll.db-journal` beside it), and run the earlier release; what was written since the copy is lost.
 
 ### Users
 
@@ -217,6 +217,7 @@ These commands run where the server's data is, also while it runs. Whoever can w
 - **The name is the user's own.** The first sign-in takes the full name the provider has, or without one the user name. From then on it changes only here: in the account menu on the board, or with `server user rename`. Nobody can take a name that another user has; only `rename` can give two people one. Names of letters from different alphabets can still look alike: the log of changes has the user's number.
 - **To change the provider**, link everybody's login at the new one first, then run `server setup` with it and start the server again. One provider is used at a time. `unlink` ends a login that is no longer wanted, and its sessions; the user keeps the access tokens.
 - **Disabling somebody ends their sessions and access tokens for good.** After `enable` they sign in and run `taskroll login` again.
+- **What somebody creates, closes, comments or deletes is theirs by number too**, and is shown under the name they have now. An export has the names, and an import finds the user of a name as it does for [assignees](#assignees): it trusts the names in the files, and prints how much it gave to whom. `server user list` ends with the names that are no user's, and `server user credit 1 'robin (laptop)'` gives everything signed with one to a user. The server's log is not rewritten: it says what was done under the name of then.
 
 ### Projects
 

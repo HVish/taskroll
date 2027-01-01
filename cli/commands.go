@@ -239,7 +239,7 @@ func (tr *tracker) showCmd() *cobra.Command {
 				o.printf("\n%s\n", text)
 			}
 			for _, c := range it.Comments {
-				who := c.Author
+				who := c.Author.Name
 				if who == "" {
 					who = "-"
 				}
