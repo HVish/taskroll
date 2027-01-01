@@ -4,10 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"time"
 
@@ -47,7 +47,7 @@ type ExchangeReply struct {
 // approvalLife is long enough for a redirect and no more.
 const approvalLife = time.Minute
 
-// maxApprovals bounds the approvals waiting, over all accounts, and
+// maxApprovals bounds the approvals waiting, over all users, and
 // maxPending those of one, so that nobody takes every place.
 const (
 	maxApprovals = 100
@@ -55,8 +55,10 @@ const (
 )
 
 type approval struct {
-	account, actor, name, challenge string
-	expires                         time.Time
+	user                   int
+	key                    string // the user's, which ends with their access
+	actor, name, challenge string
+	expires                time.Time
 }
 
 // challengeShape is a SHA-256 in base64url, state any plain token.
@@ -90,13 +92,13 @@ func (h *Hosted) approve(w http.ResponseWriter, r *http.Request) {
 	for k, a := range h.approvals {
 		if !now.Before(a.expires) {
 			delete(h.approvals, k)
-		} else if a.account == s.account {
+		} else if a.user == s.user {
 			pending++
 		}
 	}
 	full := len(h.approvals) >= maxApprovals || pending >= maxPending
 	if !full {
-		h.approvals[sha256.Sum256([]byte(code))] = approval{account: s.account, actor: s.actor, name: req.Name, challenge: req.Challenge, expires: now.Add(approvalLife)}
+		h.approvals[sha256.Sum256([]byte(code))] = approval{user: s.user, key: s.key, actor: s.actor, name: req.Name, challenge: req.Challenge, expires: now.Add(approvalLife)}
 	}
 	h.mu.Unlock()
 	if full {
@@ -120,16 +122,26 @@ func (h *Hosted) exchange(w http.ResponseWriter, r *http.Request) {
 	a, ok := h.approvals[key]
 	delete(h.approvals, key) // one try, right or wrong
 	h.mu.Unlock()
-	if !ok || !now.Before(a.expires) || !equal(oauth2.S256ChallengeFromVerifier(req.Verifier), a.challenge) || !slices.Contains(h.cfg.Accounts, a.account) {
+	if !ok || !now.Before(a.expires) || !equal(oauth2.S256ChallengeFromVerifier(req.Verifier), a.challenge) {
 		refuse(http.StatusUnauthorized, "this approval is not valid any more; run login again")
 		return
 	}
-	raw, t, err := h.tokens.create(a.account, a.actor, a.name, true, now)
+	_, ok, err := h.active(a.user, a.key)
+	if err != nil {
+		log.Printf("exchange: %v", err)
+		refuse(http.StatusInternalServerError, "the server could not read who you are")
+		return
+	}
+	if !ok {
+		refuse(http.StatusUnauthorized, "this approval is not valid any more; run login again")
+		return
+	}
+	raw, t, err := h.tokens.create(a.user, a.key, a.name, true, now)
 	if err != nil {
 		refuse(http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	h.changed(session{account: a.account, actor: a.actor}, "", []string{"token create", t.ID, t.Name}, nil)
+	h.changed(session{user: a.user, actor: a.actor}, "", []string{"token create", t.ID, t.Name}, nil)
 	writeJSON(w, http.StatusOK, ExchangeReply{Token: raw})
 }
 

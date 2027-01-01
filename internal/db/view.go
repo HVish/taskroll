@@ -11,26 +11,27 @@ import (
 	"github.com/hvish/taskroll"
 )
 
-// Access says whether an account may see a project and change it.
-type Access func(account, project string) bool
+// Access says whether a user may see a project and change it. It is asked by the
+// number of the user, 0 for the server itself.
+type Access func(user int, project string) bool
 
-// View is the database as one account may see it. Every read and every change
+// View is the database as one user may see it. Every read and every change
 // goes through one, and it asks its rule each time, so nothing else has to
-// remember to. A project the account may not see is answered for as if it did
+// remember to. A project the user may not see is answered for as if it did
 // not exist. What such a project does to the others still counts: work that
 // waits for one of its items is blocked, and is not told by what.
 type View struct {
-	db      *DB
-	account string
-	can     Access
-	may     func(key string) bool // what the account can
+	db   *DB
+	user int
+	can  Access
+	may  func(key string) bool // what the user can
 	// Link is an item's permanent link.
 	Link func(id string) string
 }
 
-// For returns the view of an account under a rule.
-func (d *DB) For(account string, may Access) *View {
-	return &View{db: d, account: account, can: may, may: func(key string) bool { return may(account, key) }}
+// For returns the view of a user under a rule.
+func (d *DB) For(user int, may Access) *View {
+	return &View{db: d, user: user, can: may, may: func(key string) bool { return may(user, key) }}
 }
 
 // NoProjectError is a project that does not exist, as far as the account may

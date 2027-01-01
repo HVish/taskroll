@@ -259,6 +259,7 @@ export const api = {
   restore: (id: string) => call<Deleted>(itemApi(id) + "/restore", {}),
   trash: (project: string) => call<Deleted[]>("/trash?" + of(project)),
   logout: () => call<object>("/logout", {}),
+  rename: (name: string) => call<{ name: string }>("/me", { name }),
   tokens: () => call<AccessToken[]>("/tokens"),
   createToken: (name: string) => call<AccessToken & { token: string }>("/tokens", { name }),
   approve: (a: { port: number; state: string; challenge: string; name: string }) => call<{ redirect: string }>("/approve", a),

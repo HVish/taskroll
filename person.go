@@ -9,13 +9,15 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
-// Person is somebody a task can be assigned to: an account of a server. In
+// Person is somebody a task can be assigned to: a user of a server. In
 // files, where there are no accounts, it is a name.
 //
-// The server tells people apart by its own number for the account, which
-// stays when the name changes. What the identity provider calls the account is
+// The server tells people apart by its own number for the user, which stays
+// when the name changes. What an identity provider calls them is
 // known to the server alone.
 type Person struct {
 	Name string
@@ -70,6 +72,13 @@ func Visible(r rune) bool {
 
 // choice matches what PickPerson reads as something else than a name.
 var choice = regexp.MustCompile(`(?i)^(me|none)$|#[0-9]`)
+
+// PersonName is a name as it is kept, from one that somebody typed or a provider
+// sent: one space between words, and one way to write each character, so that
+// names which look the same are the same.
+func PersonName(typed string) string {
+	return strings.Join(strings.Fields(norm.NFKC.String(typed)), " ")
+}
 
 // CheckPersonName says whether name can be shown for a person. An e-mail
 // address cannot: a tracker neither keeps nor shows them. Nor can what is a way
@@ -142,7 +151,7 @@ func PickPerson(asked string, from []Person, me int) (Person, error) {
 	case len(found) > 1:
 		return Person{}, fmt.Errorf("%d people are called %q; choose one of %s", len(found), asked, names(found, Person.numbered))
 	case len(from) == 0:
-		return Person{}, fmt.Errorf("nobody is called %q; an account can be chosen once it has signed in", asked)
+		return Person{}, fmt.Errorf("nobody is called %q; only a user of the server can be chosen", asked)
 	}
 	return Person{}, fmt.Errorf("nobody who can be assigned here is called %q; choose one of %s, or me, or none", asked, names(from, Person.Label))
 }

@@ -41,12 +41,12 @@ type serverSettings struct {
 	Login  loginSettings `json:"login"`
 }
 
-// loginSettings name the OpenID Connect provider, and who gets in.
+// loginSettings name the OpenID Connect provider. Who gets in is in the
+// database.
 type loginSettings struct {
-	Issuer           string   `json:"issuer"`
-	ClientID         string   `json:"client_id"`
-	ClientSecretFile string   `json:"client_secret_file"`
-	Accounts         []string `json:"accounts"`
+	Issuer           string `json:"issuer"`
+	ClientID         string `json:"client_id"`
+	ClientSecretFile string `json:"client_secret_file"`
 }
 
 func readServerSettings() (serverSettings, error) {
@@ -70,7 +70,6 @@ func serverFlags(cmd *cobra.Command, f *serverSettings) {
 	fl.StringVar(&f.Login.Issuer, "issuer", "", "the OpenID Connect provider's issuer address")
 	fl.StringVar(&f.Login.ClientID, "client-id", "", "this server's client id with the provider")
 	fl.StringVar(&f.Login.ClientSecretFile, "client-secret-file", "", "file holding the client secret")
-	fl.StringSliceVar(&f.Login.Accounts, "account", nil, "a provider account id that may sign in; repeat for more")
 }
 
 // with returns s with every setting f gives in place of its own.
@@ -86,9 +85,6 @@ func (s serverSettings) with(f serverSettings) serverSettings {
 			*p.to = p.from
 		}
 	}
-	if f.Login.Accounts != nil {
-		s.Login.Accounts = f.Login.Accounts
-	}
 	return s
 }
 
@@ -103,8 +99,8 @@ func serverCmd() *cobra.Command {
 			"use serve instead.\n\n" +
 			"Its settings are in ~/.taskroll/server.json (or under " + homeEnv + "), which\n" +
 			"server setup writes; a flag overrides one for this run, and flags alone are enough.\n" +
-			"Only the accounts listed get in, by the provider's own id for them; someone who is\n" +
-			"refused is shown theirs.\n\n" +
+			"Only users that server user adds get in. Someone who is refused is shown the id to\n" +
+			"add them by.\n\n" +
 			"The tasks are in " + db.FileName + " in the data directory, beside the tokens' hashes and the\n" +
 			"log of changes. Back up all of it, the database with SQLite's own backup rather than a\n" +
 			"copy of a file that may be in the middle of a write.",
@@ -119,7 +115,7 @@ func serverCmd() *cobra.Command {
 		},
 	}
 	serverFlags(cmd, &flags)
-	cmd.AddCommand(serverSetupCmd(), serverImportCmd(), serverExportCmd(), serverSettingsCmd())
+	cmd.AddCommand(serverSetupCmd(), serverImportCmd(), serverExportCmd(), serverSettingsCmd(), serverUserCmd())
 	return cmd
 }
 
@@ -143,19 +139,16 @@ func runServer(cmd *cobra.Command, s serverSettings) error {
 	}
 	defer func() { _ = store.Close() }()
 	// Every project has to read, so that a damaged one is found now.
-	if _, _, err := store.For("", everything).Index(""); err != nil {
+	if _, _, err := store.For(0, everything).Index(""); err != nil {
 		return err
 	}
 	secret, err := os.ReadFile(s.Login.ClientSecretFile)
 	if err != nil {
 		return err
 	}
-	cfg := hostedConfig(store, origin, mayUse(s.Login.Accounts))
+	cfg := hostedConfig(store, origin, everything)
 	cfg.Issuer, cfg.ClientID, cfg.ClientSecret = s.Login.Issuer, s.Login.ClientID, strings.TrimSpace(string(secret))
-	cfg.Accounts, cfg.State = s.Login.Accounts, filepath.Join(root, "server")
-	if err := introduce(store, cfg.Accounts, cfg.State); err != nil {
-		return err
-	}
+	cfg.State = stateDir(root)
 	srv, err := web.NewHosted(cfg)
 	if err != nil {
 		return err
@@ -165,8 +158,12 @@ func runServer(cmd *cobra.Command, s serverSettings) error {
 	if err != nil {
 		return err
 	}
-	if len(s.Login.Accounts) == 0 {
-		warn(os.Stderr, "no account may sign in yet: sign in once to see your id, then run %s", inv("server setup --account ID"))
+	users, err := store.Users()
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(users, func(u db.User) bool { return u.Active }) {
+		warn(os.Stderr, "nobody may sign in yet: %s", letIn(users))
 	}
 	out{cmd.OutOrStdout()}.printf("taskroll for %s, listening on %s\n", origin, ln.Addr())
 	ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
@@ -177,54 +174,30 @@ func runServer(cmd *cobra.Command, s serverSettings) error {
 	return nil
 }
 
-// mayUse is the one rule for who may see and change a project. Every account
-// that gets in may use every project, for now. One that is taken off the list
-// may use none, and so is assigned no more tasks.
-func mayUse(accounts []string) db.Access {
-	return func(account, _ string) bool { return slices.Contains(accounts, account) }
-}
+// everything is the one rule for who may see and change a project: every active
+// user may use all of them, for now. Whoever is not active may use none, and is
+// assigned no more tasks; the database sees to that.
+func everything(int, string) bool { return true }
 
-// introduce tells the database who signed in before it kept that, from the log
-// of changes, so that they can be assigned tasks without signing in again.
-func introduce(store *db.DB, accounts []string, state string) error {
-	missing, err := store.Unknown(accounts)
-	if err != nil || len(missing) == 0 {
-		return err
-	}
-	names, err := web.SignedInAs(state)
-	if err != nil {
-		return err
-	}
-	for _, account := range missing {
-		if name, ok := names[account]; ok {
-			if _, err := store.SignedIn(account, name); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// everything is the rule for the server itself, which is nobody's account.
-func everything(_, _ string) bool { return true }
+// stateDir is where a server keeps what is not in its database.
+func stateDir(root string) string { return filepath.Join(root, "server") }
 
 // hostedConfig ties the board and the commands to the projects in store that
-// the rule may gives each account.
+// the rule may gives each user.
 func hostedConfig(store *db.DB, origin string, may db.Access) web.HostedConfig {
-	board := func(account string) db.Board {
-		v := store.Board(account, may)
+	board := func(user int) db.Board {
+		v := store.Board(user, may)
 		v.Link = func(id string) string { return web.ItemURL(origin, id) }
 		return v
 	}
 	return web.HostedConfig{
 		URL:      origin,
-		Projects: func(account string) web.Projects { return board(account) },
-		Run: func(account, actor string, req web.CommandRequest) (web.Ran, error) {
-			return runServed(board(account).View, actor, req) // which deletes no project
+		Projects: func(user int) web.Projects { return board(user) },
+		Run: func(user int, actor string, req web.CommandRequest) (web.Ran, error) {
+			return runServed(board(user).View, actor, req) // which deletes no project
 		},
-		SignedIn: store.SignedIn,
-		Name:     store.Name,
-		Check:    store.Check,
+		Users: store,
+		Check: store.Check,
 	}
 }
 
@@ -301,12 +274,7 @@ func serverImportCmd() *cobra.Command {
 			if mapFile != "" {
 				ready = func(res db.Imported) error { return writeMap(mapFile, res.IDs) }
 			}
-			// Tasks go only to accounts on the server's list, as on the board.
-			s, err := readServerSettings()
-			if err != nil {
-				return err
-			}
-			res, err := d.Import(key, args[1], name, mayUse(s.Login.Accounts), ready)
+			res, err := d.Import(key, args[1], name, everything, ready)
 			if err != nil {
 				return err
 			}
@@ -322,9 +290,9 @@ func serverImportCmd() *cobra.Command {
 			}
 			for _, p := range res.People {
 				if p.Known {
-					o.printf("%d task(s) of %s went to the account of that name\n", p.Tasks, p.Name)
+					o.printf("%d task(s) of %s went to the user of that name\n", p.Tasks, p.Name)
 				} else {
-					o.printf("%d task(s) of %s keep the name, which is not that of one account here: assign them again\n", p.Tasks, p.Name)
+					o.printf("%d task(s) of %s keep the name, which is not that of one user here: assign them again\n", p.Tasks, p.Name)
 				}
 			}
 			return nil
@@ -465,9 +433,8 @@ func serverSetupCmd() *cobra.Command {
 			"Any provider that speaks OpenID Connect works. Register " + web.CallbackPath + " under the\n" +
 			"server's address with it as the redirect address.",
 		Example: "  TRACKER server setup\n" +
-			"  TRACKER server setup --account 1 --account 7\n" +
 			"  TRACKER server setup --url https://tasks.example.com --issuer https://id.example.com \\\n" +
-			"    --client-id taskroll --client-secret-file secret.txt --account 1",
+			"    --client-id taskroll --client-secret-file secret.txt",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			s, err := readServerSettings()
@@ -572,9 +539,6 @@ func setUpServer(cmd *cobra.Command, s serverSettings) error {
 			return errors.New("the provider's client secret is needed")
 		}
 	}
-	if s.Login.Accounts == nil {
-		s.Login.Accounts = []string{}
-	}
 	o := out{cmd.OutOrStdout()}
 	if fresh {
 		if err := os.MkdirAll(s.Data, 0o700); err != nil {
@@ -594,8 +558,8 @@ func setUpServer(cmd *cobra.Command, s serverSettings) error {
 		return err
 	}
 	o.printf("wrote %s\nredirect address to register with the provider: %s\n", path, s.URL+web.CallbackPath)
-	if len(s.Login.Accounts) == 0 {
-		o.printf("nobody may sign in yet: start the server, sign in once to see your id, then run\n  %s\n", inv("server setup --account ID"))
+	if fresh {
+		o.printf("nobody may sign in yet: %s\n", letIn(nil))
 	}
 	o.printf("start it with: %s\n", inv("server"))
 	return nil

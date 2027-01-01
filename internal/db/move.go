@@ -108,7 +108,7 @@ func (d *DB) Import(key, dir, name string, may Access, ready func(Imported) erro
 		if err != nil {
 			return err
 		}
-		if res.People, err = link(tx, src.files, func(account string) bool { return may(account, key) }); err != nil {
+		if res.People, err = link(tx, src.files, func(user int) bool { return may(user, key) }); err != nil {
 			return err
 		}
 		if err := d.fill(tx, in, src); err != nil {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Check, Copy, KeyRound, LogOut, Monitor, Moon, Sun, Trash2, type LucideIcon } from "lucide-react";
+import { Check, Copy, KeyRound, LogOut, Monitor, Moon, Pencil, Sun, Trash2, type LucideIcon } from "lucide-react";
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -28,10 +28,10 @@ const THEME_NAMES: Record<Theme, [string, LucideIcon]> = {
   system: ["Match system", Monitor],
 };
 
-// AccountMenu holds the theme and, on a hosted server, the access tokens the
-// command line signs in with, and signing out.
+// AccountMenu holds the theme and, on a hosted server, the name one goes by, the
+// access tokens the command line signs in with, and signing out.
 export function AccountMenu({ actor, hosted, onError }: { actor: string; hosted: boolean; onError: (msg: string) => void }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState<"name" | "tokens" | null>(null);
   const [theme, choose] = useState(storedTheme);
   const [color, chooseColor] = useState(storedColor);
 
@@ -99,7 +99,10 @@ export function AccountMenu({ actor, hosted, onError }: { actor: string; hosted:
           {hosted && (
             <>
               <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => setOpen(true)}>
+              <DropdownMenuItem onSelect={() => setOpen("name")}>
+                <Pencil /> Change name
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setOpen("tokens")}>
                 <KeyRound /> Access tokens
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => void signOut()}>
@@ -109,9 +112,54 @@ export function AccountMenu({ actor, hosted, onError }: { actor: string; hosted:
           )}
         </DropdownMenuContent>
       </DropdownMenu>
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-lg">{open && <Tokens onError={onError} />}</DialogContent>
+      <Dialog open={open !== null} onOpenChange={(o) => !o && setOpen(null)}>
+        <DialogContent className="sm:max-w-lg">
+          {open === "tokens" && <Tokens onError={onError} />}
+          {open === "name" && <Name actor={actor} />}
+        </DialogContent>
       </Dialog>
+    </>
+  );
+}
+
+function Name({ actor }: { actor: string }) {
+  const [name, setName] = useState(actor);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await api.rename(name.trim());
+      window.location.reload(); // the name is all over the page
+    } catch (err) {
+      setError((err as Error).message);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>Change name</DialogTitle>
+        <DialogDescription>This is what everybody here sees. It is separate from the name you have where you sign in.</DialogDescription>
+      </DialogHeader>
+      <form onSubmit={(e) => void save(e)} className="flex items-end gap-2">
+        <div className="grid flex-1 gap-1.5">
+          <Label htmlFor="own-name">Name</Label>
+          <Input id="own-name" autoComplete="name" maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />
+        </div>
+        <Button type="submit" disabled={busy || !name.trim() || name.trim() === actor}>
+          Save
+        </Button>
+      </form>
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
     </>
   );
 }

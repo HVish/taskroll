@@ -36,7 +36,7 @@ func newStore(t *testing.T) (dir string, d *db.DB, all *db.View) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	all = d.For("", everything)
+	all = d.For(0, everything)
 	if err := all.NewProject("SHOP", "Web shop"); err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestFieldsNamedLikeFlags(t *testing.T) {
 // A command that panics is an error like any other, and is in the log.
 func TestServedPanicIsAnError(t *testing.T) {
 	_, d, _ := newStore(t)
-	v := d.For("7", func(string, string) bool { panic("boom") })
+	v := d.For(7, func(int, string) bool { panic("boom") })
 	for args, write := range map[string]bool{"list": false, "archive": true} {
 		ran, err := runServed(v, "ana", web.CommandRequest{Args: []string{args}, Project: "SHOP"})
 		if err == nil || strings.Contains(err.Error(), "boom") || ran.Write != write {
@@ -141,7 +141,7 @@ func TestServedPanicIsAnError(t *testing.T) {
 		}
 	}
 	// Nothing is left locked.
-	if err := d.For("", everything).NewProject("API", "Interfaces"); err != nil {
+	if err := d.For(0, everything).NewProject("API", "Interfaces"); err != nil {
 		t.Error(err)
 	}
 }

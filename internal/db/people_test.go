@@ -1,6 +1,7 @@
 package db
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,8 +14,13 @@ import (
 	"github.com/hvish/taskroll"
 )
 
-// signIn has accounts sign in and returns the rule that they may use every
-// project, as long as they are in the map.
+const idp = "https://id.example.com"
+
+func login(subject string) Identity { return Identity{idp, subject} }
+
+// signIn adds users by what the provider calls them, in the order of that, and
+// has them sign in with a name. It returns the rule that they may use every
+// project.
 func signIn(t *testing.T, d *DB, names map[string]string) Access {
 	t.Helper()
 	accounts := make([]string, 0, len(names))
@@ -23,11 +29,14 @@ func signIn(t *testing.T, d *DB, names map[string]string) Access {
 	}
 	slices.Sort(accounts)
 	for _, a := range accounts {
-		if _, err := d.SignedIn(a, names[a]); err != nil {
+		if _, err := d.AddUser(login(a), ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.SignedIn(login(a), names[a]); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return func(account, _ string) bool { _, ok := names[account]; return ok }
+	return anyone
 }
 
 func assign(v *View, id, who string) error {
@@ -60,7 +69,7 @@ func TestAssign(t *testing.T) {
 	d, _ := two(t)
 	names := map[string]string{"sub-a": "robin", "sub-b": "Sam Lee", "sub-c": "robin", "sub-d": "kim"}
 	may := signIn(t, d, names)
-	v := d.For("sub-b", may)
+	v := d.For(2, may)
 	if it, _ := item(t, v, "SHOP-2"); it.Assignee != (taskroll.Person{}) {
 		t.Errorf("a new task is for %+v", it.Assignee)
 	}
@@ -88,7 +97,7 @@ func TestAssign(t *testing.T) {
 		}
 	}
 	// A new name reaches the task, and a name is no longer shared.
-	if _, err := d.SignedIn("sub-a", "alex"); err != nil {
+	if _, err := d.Rename(1, "alex"); err != nil {
 		t.Fatal(err)
 	}
 	if it, _ := item(t, v, "SHOP-2"); it.Assignee != (taskroll.Person{ID: 1, Name: "alex"}) {
@@ -97,9 +106,11 @@ func TestAssign(t *testing.T) {
 	mustAssign(t, v, "SHOP-2", "robin", "robin")
 	mustAssign(t, v, "SHOP-2", "none", "")
 
-	// Taken off the list: the task keeps the name, and gets no other change.
+	// Stopped: the task keeps the name, and gets no other change.
 	mustAssign(t, v, "SHOP-2", "alex", "alex")
-	delete(names, "sub-a")
+	if _, err := d.SetActive(1, false); err != nil {
+		t.Fatal(err)
+	}
 	it, x := item(t, v, "SHOP-2")
 	if it.Assignee != (taskroll.Person{ID: 1, Name: "alex", Gone: true}) {
 		t.Errorf("%+v", it.Assignee)
@@ -135,10 +146,10 @@ func TestAssign(t *testing.T) {
 			t.Errorf("%s: %d items, not %d", choice, n, want)
 		}
 	}
-	if _, me, _ := d.For("sub-z", anyone).People("SHOP"); me != 0 {
-		t.Error("one who never signed in is somebody")
+	if _, me, _ := d.For(26, anyone).People("SHOP"); me != 0 {
+		t.Error("one who does not exist is somebody")
 	}
-	if err := assign(d.For("sub-z", anyone), "SHOP-3", "me"); err == nil || !strings.Contains(err.Error(), "sign in on the board") {
+	if err := assign(d.For(26, anyone), "SHOP-3", "me"); err == nil || !strings.Contains(err.Error(), "sign in on the board") {
 		t.Error(err)
 	}
 	if strings.Contains(dumpRecords(t, d), "alex") {
@@ -147,29 +158,167 @@ func TestAssign(t *testing.T) {
 	sound(t, d)
 }
 
-// Signing in keeps names: the newest, and never an empty one.
-func TestSignedIn(t *testing.T) {
+// The provider's name is where one's own begins, and never replaces it.
+func TestNamesAreTheirOwn(t *testing.T) {
 	t.Parallel()
 	d := created(t)
-	for _, c := range [][3]string{{"a", "", "account 1"}, {"a", "robin", "robin"}, {"a", "", "robin"}, {"b", "robin", "robin"}, {"b", "sam", "sam"}} {
-		if have, err := d.SignedIn(c[0], c[1]); err != nil || have != c[2] {
-			t.Errorf("%v: %q %v", c, have, err)
+	if u, err := d.SignedIn(login("a"), "robin"); !errors.Is(err, ErrNoUser) {
+		t.Errorf("a stranger: %+v %v", u, err)
+	}
+	if u, err := d.AddUser(login("a"), ""); err != nil || u.ID != 1 || u.Name != "account 1" || !u.Active {
+		t.Fatalf("%+v %v", u, err)
+	}
+	for _, c := range [][2]string{{"", "account 1"}, {"robin", "robin"}, {"Robin Hood", "robin"}, {"", "robin"}} {
+		if u, err := d.SignedIn(login("a"), c[0]); err != nil || u.Name != c[1] {
+			t.Errorf("%q: %+v %v", c[0], u, err)
 		}
 	}
-	if un, err := d.Unknown([]string{"a", "x", "b"}); err != nil || !slices.Equal(un, []string{"x"}) {
-		t.Errorf("%v %v", un, err)
+	if u, err := d.Rename(1, "alex"); err != nil || u.Name != "alex" {
+		t.Errorf("%+v %v", u, err)
 	}
-	var n int
-	if err := d.sql.QueryRow(`SELECT count(*) FROM person`).Scan(&n); err != nil || n != 2 {
-		t.Errorf("%d rows, %v", n, err)
+	for _, bad := range []string{"", "a@example.com", "account 2", "me", "robin#3", "a\x00b", "a\u200bb"} {
+		if _, err := d.Rename(1, bad); err == nil {
+			t.Errorf("%q is a name", bad)
+		}
 	}
+	if u, err := d.SignedIn(login("a"), "robin"); err != nil || u.Name != "alex" {
+		t.Errorf("%+v %v", u, err)
+	}
+	if _, err := d.Rename(9, "x"); !errors.Is(err, ErrNoUser) {
+		t.Error(err)
+	}
+}
+
+// The same id at two providers is two people, until somebody says otherwise.
+func TestLogins(t *testing.T) {
+	t.Parallel()
+	d := created(t)
+	other := Identity{"https://sso.example.com", "a"}
+	if _, err := d.AddUser(login("a"), "robin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Owner(other); !errors.Is(err, ErrNoUser) {
+		t.Errorf("the other provider's a is somebody: %v", err)
+	}
+	if u, err := d.Link(1, other); err != nil || len(u.Identities) != 2 {
+		t.Fatalf("%+v %v", u, err)
+	}
+	if u, err := d.SignedIn(other, "else"); err != nil || u.ID != 1 || u.Name != "robin" {
+		t.Errorf("%+v %v", u, err)
+	}
+	// A login that is somebody's is not given to another.
+	if _, err := d.AddUser(other, "kim"); err == nil || !strings.Contains(err.Error(), "user 1, robin") {
+		t.Error(err)
+	}
+	if _, err := d.AddUser(login("b"), "kim"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Link(2, other); err == nil {
+		t.Error("a login was taken over")
+	}
+	if _, err := d.AddUser(Identity{"", "x"}, ""); err == nil {
+		t.Error("a login of no provider")
+	}
+	if u, err := d.Unlink(login("a")); err != nil || u.ID != 1 || len(u.Identities) != 1 {
+		t.Errorf("%+v %v", u, err)
+	}
+	if _, err := d.Owner(login("a")); !errors.Is(err, ErrNoUser) {
+		t.Error(err)
+	}
+	if u, err := d.SetActive(1, false); err != nil || u.Active {
+		t.Errorf("%+v %v", u, err)
+	}
+	if u, err := d.SignedIn(other, ""); err != nil || u.Active {
+		t.Errorf("%+v %v", u, err)
+	}
+	if _, err := d.Unlink(other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.SetActive(1, true); err == nil {
+		t.Error("one without a login was let in")
+	}
+	if all, err := d.Users(); err != nil || len(all) != 2 || all[0].Active || !all[1].Active {
+		t.Errorf("%+v %v", all, err)
+	}
+	// A refusal leaves nothing behind.
+	if u, err := d.AddUser(login("c"), "me"); err == nil {
+		t.Errorf("%+v", u)
+	}
+	if all, _ := d.Users(); len(all) != 2 {
+		t.Errorf("%+v", all)
+	}
+}
+
+// Version 4 knew people by what one provider, which it did not name, called
+// them. They keep their number, name and tasks, and nobody gets in unasked.
+func TestPeopleOfVersion4(t *testing.T) {
+	t.Parallel()
+	dir := oldCopy(t, "v3")
+	old := rawOpen(t, dir)
+	if _, err := old.Exec(migrations[3] + `
+		INSERT INTO person (id, account, name) VALUES (1, '3', 'robin'), (4, '9', 'kim');
+		INSERT INTO person (id, name) VALUES (7, 'imported');
+		UPDATE item SET assignee = 1 WHERE key = 'SHOP-4';
+		UPDATE item SET assignee = 4 WHERE key = 'SHOP-7';
+		UPDATE item SET assignee = 7 WHERE key = 'SHOP-13';
+		PRAGMA user_version = 4`); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	sound(t, d)
+	v := d.For(0, anyone)
+	for id, who := range map[string]taskroll.Person{"SHOP-4": {ID: 1, Name: "robin", Gone: true}, "SHOP-7": {ID: 4, Name: "kim", Gone: true}, "SHOP-13": {ID: 7, Name: "imported", Gone: true}} {
+		if it, _ := item(t, v, id); it.Assignee != who {
+			t.Errorf("%s: %+v", id, it.Assignee)
+		}
+	}
+	// Until the provider is known no login changes, and none leads in.
+	if _, err := d.Owner(login("3")); !errors.Is(err, ErrNoUser) {
+		t.Error(err)
+	}
+	if _, err := d.Link(1, login("5")); err == nil || !strings.Contains(err.Error(), "user adopt") {
+		t.Error(err)
+	}
+	if _, err := d.SetActive(1, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Unlink(Identity{"", "3"}); err == nil || d.Adopted() == nil {
+		t.Error("a login of no known provider was touched")
+	}
+	if n, err := d.Adopt(idp); err != nil || n != 2 {
+		t.Fatal(err)
+	}
+	// Another provider at a later start gets none of them.
+	if n, err := d.Adopt("https://sso.example.com"); err != nil || n != 0 || d.Adopted() != nil {
+		t.Fatal(err)
+	}
+	if u, err := d.Owner(login("3")); err != nil || u.ID != 1 || !u.Active {
+		t.Errorf("%+v %v", u, err)
+	}
+	if u, err := d.Owner(login("9")); err != nil || u.ID != 4 || u.Active {
+		t.Errorf("%+v %v", u, err)
+	}
+	if u, err := d.AddUser(login("10"), "new"); err != nil || u.ID != 8 {
+		t.Errorf("a number was used again: %+v %v", u, err)
+	}
+	if it, _ := item(t, v, "SHOP-4"); it.Assignee != (taskroll.Person{ID: 1, Name: "robin"}) {
+		t.Errorf("%+v", it.Assignee)
+	}
+	sound(t, d)
 }
 
 // Whatever else happens to a task, it stays with its assignee.
 func TestAssigneeStays(t *testing.T) {
 	t.Parallel()
 	d, _ := two(t)
-	v := d.For("sub-a", signIn(t, d, map[string]string{"sub-a": "robin", "sub-b": "kim"}))
+	v := d.For(1, signIn(t, d, map[string]string{"sub-a": "robin", "sub-b": "kim"}))
 	mustAssign(t, v, "SHOP-2", "me", "robin")
 	mustAssign(t, v, "SHOP-3", "kim", "kim")
 	still := func(when, id, who string) {
@@ -213,10 +362,8 @@ func TestPeopleOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	d, _ := two(t)
 	signIn(t, d, map[string]string{"sub-a": "robin", "sub-b": "kim", "sub-c": "secret", "sub-d": "robin"})
-	may := func(account, key string) bool {
-		return account != "" && (key == "API" || account == "sub-a" || account == "sub-b") && (key != "API" || account == "sub-c" || account == "sub-a" || account == "sub-d")
-	}
-	robin, kim := d.For("sub-a", may), d.For("sub-b", may)
+	may := func(user int, key string) bool { return key == "API" && user != 2 || key != "API" && user <= 2 }
+	robin, kim := d.For(1, may), d.For(2, may)
 	if people, _, err := kim.People(""); err != nil || labels(people) != "kim robin" {
 		t.Errorf("%s %v", labels(people), err)
 	}
@@ -251,18 +398,11 @@ func TestPeopleOfAHiddenProject(t *testing.T) {
 	}
 }
 
-// One who is taken off the list while others write is given no task after that.
+// One who is stopped while others write is given no task after that.
 func TestAssignAmongOtherWrites(t *testing.T) {
 	t.Parallel()
 	d, _ := two(t)
-	var mu sync.RWMutex
-	gone := false
-	signIn(t, d, map[string]string{"sub-a": "robin", "sub-b": "kim"})
-	v := d.For("sub-a", func(account, _ string) bool {
-		mu.RLock()
-		defer mu.RUnlock()
-		return account == "sub-a" || account == "sub-b" && !gone
-	})
+	v := d.For(1, signIn(t, d, map[string]string{"sub-a": "robin", "sub-b": "kim"}))
 	var wg sync.WaitGroup
 	for i := range 8 {
 		wg.Go(func() {
@@ -274,7 +414,11 @@ func TestAssignAmongOtherWrites(t *testing.T) {
 			}
 		})
 	}
-	wg.Go(func() { mu.Lock(); gone = true; mu.Unlock() })
+	wg.Go(func() {
+		if _, err := d.SetActive(2, false); err != nil {
+			t.Error(err)
+		}
+	})
 	wg.Wait()
 	if err := assign(v, "SHOP-2", "kim"); err == nil {
 		t.Error("given to one without access")
@@ -286,7 +430,7 @@ func TestAssignAmongOtherWrites(t *testing.T) {
 func TestAssigneesInAnExport(t *testing.T) {
 	t.Parallel()
 	d, _ := two(t)
-	v := d.For("sub-a", signIn(t, d, map[string]string{"sub-a": "robin", "sub-b": "kim", "sub-c": "twin", "sub-d": "twin"}))
+	v := d.For(1, signIn(t, d, map[string]string{"sub-a": "robin", "sub-b": "kim", "sub-c": "twin", "sub-d": "twin"}))
 	mustAssign(t, v, "SHOP-2", "me", "robin")
 	mustAssign(t, v, "SHOP-3", "kim", "kim")
 	third := add(t, d, "SHOP", taskroll.NewTask{Title: "third"})
@@ -318,25 +462,24 @@ func TestAssigneesInAnExport(t *testing.T) {
 	if want := []ImportedPerson{{"robin", 1, false}, {"kim", 1, true}, {"twin", 1, false}}; !slices.Equal(res.People, want) {
 		t.Errorf("%+v", res.People)
 	}
-	bv := back.For("x-1", may)
+	bv := back.For(1, may)
 	for id, want := range map[string]taskroll.Person{"SHOP-2": {Name: "robin", ID: 5, Gone: true}, "SHOP-3": {Name: "kim", ID: 2}, third: {Name: "twin", ID: 6, Gone: true}} {
 		if it, _ := item(t, bv, id); it.Assignee != want {
 			t.Errorf("%s: %+v", id, it.Assignee)
 		}
 	}
 	// Signing in with the name later takes nothing over.
-	names["x-5"] = "robin"
-	if _, err := back.SignedIn("x-5", "robin"); err != nil {
+	if _, err := back.AddUser(login("x-5"), "robin"); err != nil {
 		t.Fatal(err)
 	}
 	if it, _ := item(t, bv, "SHOP-2"); it.Assignee.ID != 5 || !it.Assignee.Gone {
 		t.Errorf("%+v", it.Assignee)
 	}
-	if people, _, err := back.For("", anyone).People("SHOP"); err != nil || len(people) != 5 {
+	if people, _, err := back.For(0, anyone).People("SHOP"); err != nil || len(people) != 5 {
 		t.Errorf("%+v %v", people, err)
 	}
 	if err := assign(bv, "SHOP-2", "#5"); err == nil {
-		t.Error("a name without an account can be chosen")
+		t.Error("a name without a login can be chosen")
 	}
 	mustAssign(t, bv, "SHOP-2", "none", "")
 	sound(t, back)
@@ -347,7 +490,7 @@ func TestAssigneesInAnExport(t *testing.T) {
 		t.Fatal(err)
 	}
 	sameTrees(t, files, tree(t, export(t, empty, "SHOP")))
-	if _, err := empty.Board("", anyone).DeleteProject("SHOP", "SHOP"); err != nil {
+	if _, err := empty.Board(0, anyone).DeleteProject("SHOP", "SHOP"); err != nil {
 		t.Fatal(err)
 	}
 	if again, err := empty.Import("SHOP", dir, "", anyone, nil); err != nil || len(again.People) != 3 {
@@ -364,22 +507,22 @@ func TestAssigneesInAnExport(t *testing.T) {
 func TestImportGivesToTheListed(t *testing.T) {
 	t.Parallel()
 	d, _ := two(t)
-	v := d.For("sub-a", signIn(t, d, map[string]string{"sub-a": "robin", "sub-b": ""}))
+	v := d.For(1, signIn(t, d, map[string]string{"sub-a": "robin", "sub-b": ""}))
 	mustAssign(t, v, "SHOP-2", "me", "robin")
 	mustAssign(t, v, "SHOP-3", "account 2", "account 2")
 	dir := export(t, d, "SHOP")
 	for name, c := range map[string]struct {
-		listed []string
+		listed []int
 		want   []ImportedPerson
 	}{
-		"all listed":       {[]string{"x-1", "x-2", "x-3"}, []ImportedPerson{{"robin", 1, false}, {"account 2", 1, false}}},
-		"one is off":       {[]string{"x-1", "x-2"}, []ImportedPerson{{"robin", 1, true}, {"account 2", 1, false}}},
-		"both are off":     {[]string{"x-2"}, []ImportedPerson{{"robin", 1, false}, {"account 2", 1, false}}},
+		"all listed":       {[]int{1, 2, 3}, []ImportedPerson{{"robin", 1, false}, {"account 2", 1, false}}},
+		"one is off":       {[]int{1, 2}, []ImportedPerson{{"robin", 1, true}, {"account 2", 1, false}}},
+		"both are off":     {[]int{2}, []ImportedPerson{{"robin", 1, false}, {"account 2", 1, false}}},
 		"nobody is listed": {nil, []ImportedPerson{{"robin", 1, false}, {"account 2", 1, false}}},
 	} {
 		back := created(t)
 		signIn(t, back, map[string]string{"x-1": "robin", "x-2": "", "x-3": "robin"})
-		may := func(account, _ string) bool { return slices.Contains(c.listed, account) }
+		may := func(user int, _ string) bool { return slices.Contains(c.listed, user) }
 		res, err := back.Import("SHOP", dir, "", may, nil)
 		if err != nil || !slices.Equal(res.People, c.want) {
 			t.Errorf("%s: %+v %v", name, res.People, err)
@@ -392,7 +535,7 @@ func TestImportGivesToTheListed(t *testing.T) {
 func TestArchivedAssignee(t *testing.T) {
 	t.Parallel()
 	d, _ := two(t)
-	v := d.For("sub-a", signIn(t, d, map[string]string{"sub-a": "robin"}))
+	v := d.For(1, signIn(t, d, map[string]string{"sub-a": "robin"}))
 	mustAssign(t, v, "API-2", "me", "robin")
 	p := mustProject(t, d, "API")
 	for _, id := range []string{"API-2", "API-3"} {
@@ -417,10 +560,10 @@ func TestDeleteAProjectWithAssignees(t *testing.T) {
 	t.Parallel()
 	d, _ := two(t)
 	may := signIn(t, d, map[string]string{"sub-a": "robin"})
-	v := d.For("sub-a", may)
+	v := d.For(1, may)
 	mustAssign(t, v, "SHOP-2", "me", "robin")
 	mustAssign(t, v, "API-2", "me", "robin")
-	if _, err := d.Board("sub-a", may).DeleteProject("SHOP", "SHOP"); err != nil {
+	if _, err := d.Board(1, may).DeleteProject("SHOP", "SHOP"); err != nil {
 		t.Fatal(err)
 	}
 	if it, _ := item(t, v, "API-2"); it.Assignee.Name != "robin" {
@@ -461,7 +604,7 @@ func TestNewerDatabaseIsRefused(t *testing.T) {
 func TestAssignIsUndoneWithTheRest(t *testing.T) {
 	t.Parallel()
 	d, _ := two(t)
-	v := d.For("sub-a", signIn(t, d, map[string]string{"sub-a": "robin"}))
+	v := d.For(1, signIn(t, d, map[string]string{"sub-a": "robin"}))
 	before := dump(t, d.sql)
 	who, size := "me", "ENORMOUS"
 	err := v.On("SHOP-2", func(p *taskroll.Project, id string) error {
@@ -471,5 +614,29 @@ func TestAssignIsUndoneWithTheRest(t *testing.T) {
 	var n int
 	if err2 := d.sql.QueryRow(`SELECT count(*) FROM item WHERE assignee IS NOT NULL`).Scan(&n); err == nil || err2 != nil || n != 0 || dump(t, d.sql) != before {
 		t.Errorf("%v; %d assigned, %v", err, n, err2)
+	}
+}
+
+func TestTakeName(t *testing.T) {
+	t.Parallel()
+	d, _ := two(t)
+	signIn(t, d, map[string]string{"a": "robin", "b": "kim"})
+	for _, name := range []string{"robin", "ROBIN", " robin ", "\uff52obin"} {
+		if _, err := d.TakeName(2, name); !errors.Is(err, ErrNameTaken) {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+	for _, name := range []string{"robin\uff03\uff13", "account \uff13", ""} {
+		if u, err := d.TakeName(2, name); err == nil {
+			t.Errorf("%q is taken: %+v", name, u)
+		}
+	}
+	for typed, want := range map[string]string{"KIM": "KIM", "Jose\u0301  B": "Jos\u00e9 B"} {
+		if u, err := d.TakeName(2, typed); err != nil || u.Name != want {
+			t.Errorf("%q: %+v %v", typed, u, err)
+		}
+	}
+	if _, err := d.Rename(2, "robin"); err != nil {
+		t.Errorf("whoever runs the server can give two people one name: %v", err)
 	}
 }

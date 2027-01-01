@@ -1,13 +1,11 @@
 package web
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -16,6 +14,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/hvish/taskroll/internal/db"
 )
 
 // A hosted server's own state, beside the tracker: the access tokens and the
@@ -34,10 +34,18 @@ type TokenInfo struct {
 // long, so a plain hash cannot be guessed back.
 type token struct {
 	TokenInfo
-	Hash    string `json:"hash"`
-	Account string `json:"account"`
-	User    string `json:"user"` // the account's name when the token was made
+	Hash string `json:"hash"`
+	User int    `json:"user_id"`
+	Key  string `json:"user_key"` // db.User.Key when it was made
+	// Account is whose token it was in earlier releases: what the provider
+	// calls them. Adopt replaces it.
+	Account string `json:"account,omitempty"`
 }
+
+func (t token) old() bool { return t.User == 0 }
+
+// is says whether the token is that of a user who has not been stopped since.
+func (t token) is(user int, key string) bool { return t.User == user && equal(t.Key, key) }
 
 // tokenPrefix lets a secret scanner, and a person, recognise one.
 const tokenPrefix = "taskroll_"
@@ -55,6 +63,14 @@ type tokenStore struct {
 }
 
 func openTokens(dir string) (*tokenStore, error) {
+	s, err := readTokens(dir)
+	if err == nil && slices.ContainsFunc(s.all, token.old) {
+		err = errors.New("the access tokens are of an earlier release: say which provider it had with: taskroll server user adopt --issuer URL")
+	}
+	return s, err
+}
+
+func readTokens(dir string) (*tokenStore, error) {
 	s := &tokenStore{path: filepath.Join(dir, "tokens.json")}
 	raw, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -67,6 +83,54 @@ func openTokens(dir string) (*tokenStore, error) {
 		return nil, fmt.Errorf("%s: %w", s.path, err)
 	}
 	return s, nil
+}
+
+// Adopt says that the logins and the access tokens an earlier release kept are
+// of the provider issuer. It returns how many logins, and the tokens that were
+// dropped as nobody's; the file as it was stays beside the new one. The server
+// must not be running.
+//
+// The tokens go first, by the logins that have no provider yet. So whatever is
+// interrupted, an id is never looked up at a provider it is not of.
+func Adopt(dir, issuer string, users *db.DB) (logins int64, dropped []string, err error) {
+	unlock, err := lockState(dir)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer unlock()
+	s, err := readTokens(dir)
+	if err != nil {
+		return 0, nil, err
+	}
+	if slices.ContainsFunc(s.all, token.old) {
+		raw, err := json.MarshalIndent(s.all, "", "  ")
+		if err != nil {
+			return 0, nil, err
+		}
+		if err := WriteSecret(s.path+".old", append(raw, '\n')); err != nil {
+			return 0, nil, err
+		}
+		next := []token{}
+		for _, t := range s.all {
+			if t.old() {
+				u, err := users.Owner(db.Identity{Subject: t.Account})
+				if errors.Is(err, db.ErrNoUser) {
+					dropped = append(dropped, t.Name)
+					continue
+				}
+				if err != nil {
+					return 0, nil, err
+				}
+				t.User, t.Key, t.Account = u.ID, u.Key, ""
+			}
+			next = append(next, t)
+		}
+		if err := s.save(next); err != nil {
+			return 0, nil, err
+		}
+	}
+	logins, err = users.Adopt(issuer)
+	return logins, dropped, err
 }
 
 // save writes next and, only once it is on disk, makes it current.
@@ -108,21 +172,21 @@ func (s *tokenStore) use(raw string, now time.Time) (token, bool) {
 	return t, true
 }
 
-func (s *tokenStore) of(account string) []TokenInfo {
+func (s *tokenStore) of(user int, key string) []TokenInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	list := []TokenInfo{}
 	for _, t := range s.all {
-		if t.Account == account {
+		if t.is(user, key) {
 			list = append(list, t.TokenInfo)
 		}
 	}
 	return list
 }
 
-// create makes a token. With replace, it takes the place of the account's
+// create makes a token. With replace, it takes the place of the user's
 // token of the same name, which stops working.
-func (s *tokenStore) create(account, user, name string, replace bool, now time.Time) (string, TokenInfo, error) {
+func (s *tokenStore) create(user int, key, name string, replace bool, now time.Time) (string, TokenInfo, error) {
 	if !tokenName.MatchString(name) {
 		return "", TokenInfo{}, errTokenName
 	}
@@ -131,11 +195,11 @@ func (s *tokenStore) create(account, user, name string, replace bool, now time.T
 	n := 0
 	var next []token
 	for _, t := range s.all {
-		if t.Account == account && t.Name == name && replace {
+		if t.User == user && (!t.is(user, key) || t.Name == name && replace) {
 			continue
 		}
 		next = append(next, t)
-		if t.Account != account {
+		if t.User != user {
 			continue
 		}
 		if t.Name == name {
@@ -147,17 +211,17 @@ func (s *tokenStore) create(account, user, name string, replace bool, now time.T
 		return "", TokenInfo{}, fmt.Errorf("you have %d tokens; revoke one first", n)
 	}
 	raw := tokenPrefix + secret()
-	t := token{TokenInfo: TokenInfo{ID: secret()[:12], Name: name, Created: now.UTC().Truncate(time.Second)}, Hash: hashOf(raw), Account: account, User: user}
+	t := token{TokenInfo: TokenInfo{ID: secret()[:12], Name: name, Created: now.UTC().Truncate(time.Second)}, Hash: hashOf(raw), User: user, Key: key}
 	if err := s.save(append(next, t)); err != nil {
 		return "", TokenInfo{}, err
 	}
 	return raw, t.TokenInfo, nil
 }
 
-func (s *tokenStore) revoke(account, id string) (TokenInfo, error) {
+func (s *tokenStore) revoke(user int, key, id string) (TokenInfo, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	i := slices.IndexFunc(s.all, func(t token) bool { return t.Account == account && t.ID == id })
+	i := slices.IndexFunc(s.all, func(t token) bool { return t.is(user, key) && t.ID == id })
 	if i < 0 {
 		return TokenInfo{}, errors.New("no such token")
 	}
@@ -192,14 +256,15 @@ type auditLog struct {
 	f  *os.File
 }
 
-// auditEntry is one change. Account is the provider's id, which stays the
-// same person's when a name does not.
+// auditEntry is one change. User is the server's number for whoever made it,
+// which stays when a name does not. Entries of earlier releases have account in
+// its place, what the provider called them.
 type auditEntry struct {
 	At      string   `json:"at"`
-	Account string   `json:"account"`
+	User    int      `json:"user,omitempty"`
 	Token   string   `json:"token,omitempty"` // the access token's id
 	Actor   string   `json:"actor"`
-	Via     string   `json:"via"` // board or command
+	Via     string   `json:"via"` // board, command or server
 	Project string   `json:"project,omitempty"`
 	Args    []string `json:"args"`
 	Error   string   `json:"error,omitempty"` // why it was refused
@@ -231,32 +296,19 @@ func openAudit(dir string) (*auditLog, error) {
 	return &auditLog{f: f}, nil
 }
 
-// SignedInAs is the name that each account last signed in with, by the log of
-// changes in a state directory. It is for a database that does not know them
-// yet. A line that a crash cut off is left out, and the ones after it are read.
-func SignedInAs(state string) (map[string]string, error) {
-	f, err := os.Open(filepath.Join(state, "audit.jsonl"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+// Note adds a line to the log in a state directory for something done where the
+// server's data is. The server may be running: a line is written at once.
+func Note(dir string, args []string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
+	l, err := openAudit(dir)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	defer func() { _ = f.Close() }()
-	names := map[string]string{}
-	for in := bufio.NewReader(f); ; {
-		line, err := in.ReadBytes('\n')
-		var e auditEntry
-		if json.Unmarshal(line, &e) == nil && e.Error == "" && slices.Equal(e.Args, []string{"sign-in"}) {
-			names[e.Account] = nameOf(e.Account, e.Actor)
-		}
-		if errors.Is(err, io.EOF) {
-			return names, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
+	defer func() { _ = l.f.Close() }()
+	l.add(time.Now(), auditEntry{Actor: "server", Via: "server", Args: args}, nil)
+	return nil
 }
 
 // add writes an entry. The change it describes is already made, so a failure
