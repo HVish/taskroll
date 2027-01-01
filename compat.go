@@ -38,6 +38,10 @@ const (
 // a server exports. Format 1, which names an epic by a slug and a task by a
 // series, stays the format a repository starts with, and FormatMajor and
 // SchemaVersion stay its own.
+//
+// A minor of format 2 may also add an optional key to the records: a build
+// that does not know the key stops on a record that has one, and writes
+// nothing (TestRecordKeyOfALaterMinor).
 const (
 	KeyedMajor  = 2
 	KeyedMinor  = 0

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -72,7 +73,8 @@ func elsewhereIDs(trackerDir, pattern string, find func(text string, add func(id
 	}
 	if len(names) > 0 {
 		args := append([]string{"grep", "-h", "-o", "-I", "-E", pattern}, names...)
-		args = append(args, "--", filepath.ToSlash(rel))
+		within := filepath.ToSlash(rel)
+		args = append(args, "--", within, ":(top,exclude,literal)"+path.Join(within, readmeFile))
 		found, err := gitGrep(top, args...)
 		if err != nil {
 			return nil, err
@@ -86,31 +88,32 @@ func elsewhereIDs(trackerDir, pattern string, find func(text string, add func(id
 	}
 	sc := bufio.NewScanner(strings.NewReader(wts))
 	for sc.Scan() {
-		path, ok := strings.CutPrefix(sc.Text(), "worktree ")
+		tree, ok := strings.CutPrefix(sc.Text(), "worktree ")
 		if !ok {
 			continue
 		}
-		if real, err := filepath.EvalSymlinks(path); err == nil {
-			path = real
+		if real, err := filepath.EvalSymlinks(tree); err == nil {
+			tree = real
 		}
-		if path == top {
+		if tree == top {
 			continue
 		}
-		if err := scanIDs(filepath.Join(path, rel), find, ids); err != nil {
+		if err := scanIDs(filepath.Join(tree, rel), find, ids); err != nil {
 			return nil, err
 		}
 	}
 	return ids, nil
 }
 
-// scanIDs adds the IDs in a tracker directory's JSONL and markdown files. A
+// scanIDs adds the IDs in a tracker directory's JSONL and markdown files, but
+// for its README, whose ids are examples and text. A
 // worktree that does not have the directory (an older branch) adds nothing.
 func scanIDs(dir string, find func(text string, add func(id string)), ids map[string]bool) error {
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() || (filepath.Ext(p) != ".jsonl" && filepath.Ext(p) != ".md") {
+		if d.IsDir() || p == filepath.Join(dir, readmeFile) || (filepath.Ext(p) != ".jsonl" && filepath.Ext(p) != ".md") {
 			return nil
 		}
 		raw, err := os.ReadFile(p)

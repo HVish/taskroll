@@ -30,13 +30,15 @@ It opens a made-up storefront project. Change what you like; `git checkout -- . 
 
 ## Install
 
-With [Go](https://go.dev/dl/):
+Download the binary for your machine from the [latest release](https://github.com/hvish/taskroll/releases/latest) (`darwin` is macOS, `amd64` is Intel):
 
 ```sh
-go install github.com/hvish/taskroll/cmd/taskroll@main
+f=taskroll-darwin-arm64             # or darwin-amd64, linux-arm64, linux-amd64
+curl -fLO "https://github.com/hvish/taskroll/releases/latest/download/{$f,checksums.txt}"
+grep "$f\$" checksums.txt | shasum -a 256 -c && sudo install -m 755 "$f" /usr/local/bin/taskroll
 ```
 
-This builds the newest code. The last version, v0.4.0, has no server yet. Releases with ready-made binaries are [described here](docs/compatibility.md#releases).
+Or, with Go: `go install github.com/hvish/taskroll/cmd/taskroll@latest`.
 
 ## Start
 

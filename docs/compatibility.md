@@ -8,7 +8,7 @@ Install taskroll once per machine and upgrade it whenever you like: a newer rele
 
 - **The tracker names its format, `MAJOR.MINOR`.** `taskroll.json` carries `"format"`: absent or `1` means 1.0, and a minor is written as a string, `"1.2"`. Each epic record carries the record schema it was written in. `taskroll version` prints the newest of each major that the binary supports.
 - **A major is anything an older binary could get wrong**: how the views render, what an existing setting means, a new record schema. A new record schema always comes with a new major, so the format alone tells an older binary to stop.
-- **A minor only adds optional settings** that change no generated file and whose absence keeps the old behaviour. A file that uses one declares that minor, and taskroll refuses the setting under an older one.
+- **A minor only adds optional settings** that change no generated file and whose absence keeps the old behaviour. A file that uses one declares that minor, and taskroll refuses the setting under an older one. A minor of format 2 may also add an optional key to the records, such as another field of a task: a binary that does not know it stops on a record that has one, changes nothing and says how to upgrade.
 - **Newer releases keep older output.** A release renders every major it supports exactly as that major always rendered, so after an upgrade `taskroll index --check` still passes and the next write changes only what it was asked to. A frozen fixture per major (`testdata/format-N/`) holds every release to this.
 - **Moving to a newer format is a deliberate step**: `taskroll upgrade` changes the format in `taskroll.json` and nothing else, lists the settings the new format adds instead of writing them, and says which releases can read the result. Commit that one line on its own once everyone runs such a release. Upgrading taskroll never moves a tracker by itself, and `upgrade` is the only command that writes `taskroll.json`; a test runs every writing command against a newer-minor file to hold them to it.
 - **Format 2 is for ids of the form `KEY-N`**, with record schema 2: the ids a server gives, epics included, the project's `key` in `taskroll.json`, `component` and `assignee` on tasks, and the time of a comment. An export writes it. `init` still starts format 1, which is not being retired, and `upgrade` does not lead from 1 to 2, because every id would change: import the tracker into a server and export it.
@@ -16,12 +16,6 @@ Install taskroll once per machine and upgrade it whenever you like: a newer rele
 
 ## Releases
 
-A published release has binaries. Download the one for your machine from the [latest release](https://github.com/hvish/taskroll/releases/latest) (`darwin` is macOS, `amd64` is Intel):
-
-```sh
-f=taskroll-darwin-arm64             # or darwin-amd64, linux-arm64, linux-amd64
-curl -fLO "https://github.com/hvish/taskroll/releases/latest/download/{$f,checksums.txt}"
-grep "$f\$" checksums.txt | shasum -a 256 -c && sudo install -m 755 "$f" /usr/local/bin/taskroll
-```
+Versions are `vMAJOR.MINOR.PATCH`. Before v1.0 a minor release may change the command line or the Go API, and the [changelog](../CHANGELOG.md) says where; the tracker format has its own rules, above.
 
 Tags are `vX.Y.Z`; pushing one builds the binaries with `.github/scripts/build-release.sh` and publishes them, with their checksums, as a GitHub release. [CHANGELOG.md](../CHANGELOG.md) records each release. A change to the record format bumps `SchemaVersion`, the schema's `$id` and `FormatMajor`; a new optional setting bumps `FormatMinor` and the release's minor version.

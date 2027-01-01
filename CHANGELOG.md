@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.5.0 (2027-01-01)
+
+A server for several people, projects with their own ids, and a new web UI.
 
 Formats 1.2 and 2, record schemas 1 and 2. A tracker kept in its repository is unchanged, and stays format 1. A repository that names a server needs this release on every machine: earlier ones stop on its `.taskroll.json` with an unknown `server` key.
 
@@ -24,7 +26,9 @@ Formats 1.2 and 2, record schemas 1 and 2. A tracker kept in its repository is u
 - `server settings KEY` prints a project's settings, and `server settings KEY FILE` replaces them, also while the server runs. Settings that existing records would no longer pass are refused.
 - On a server and in format 2, capitals do not matter in a key or an id that is typed. Text that reads as the note taskroll writes for a move is refused there, and so is a task that depends on itself or on its own epic.
 - A field, marker or entry key named like one of a command's own flags no longer stops the command: the flag stays the command's, and the field is set with `--field`, which `new` now has for such a case.
-- Format 2, record schema 2: a tracker whose ids are `KEY-N`, with the project's key in `taskroll.json` components and assignees on tasks, the time of a comment, and an `order` on epics that were sorted. An export writes it, and every command works on it. Earlier releases stop on it. `upgrade` does not lead there from format 1.
+- Format 2, record schema 2: a tracker whose ids are `KEY-N`, with the project's key in `taskroll.json` components and assignees on tasks, the time of a comment, and an `order` on epics that were sorted. An export writes it, and every command works on it. Earlier releases stop on it. `upgrade` does not lead there from format 1. Later releases can add optional keys to its records without a new major: this one stops on a record that has one and changes nothing.
+- An id that the tracker's own `README.md` mentions is not taken. The one `init` writes gives `PAY-001` as an example, so a new tracker refused that id once the file was committed.
+- The README is short, and the details are in [docs](docs/).
 - `"server"` in `.taskroll.json`, written by `init --server`, says the tracker is on a server. The commands then run there, with the same flags and output.
 - `taskroll login` signs a machine in through the browser and gives it an access token of its own; `--paste` takes one made on the board. `logout` forgets it.
 - `taskroll server setup` writes the server's settings, any OpenID Connect provider's among them, to `~/.taskroll` (or `TASKROLL_HOME`).
