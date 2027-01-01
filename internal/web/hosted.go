@@ -34,8 +34,8 @@ import (
 //
 //   - A person signs in with an OpenID Connect provider (authorization code
 //     flow with PKCE, state and nonce), and gets in only if that login is one
-//     of a user here who is active. Each request asks again. The provider's own access token is dropped at once:
-//     with some providers it carries all of the person's rights.
+//     of a user here who is active. Each request asks again. The provider's own
+//     access token is dropped at once: with some providers it carries all of the person's rights.
 //   - The session is a random value in a __Host- cookie, kept in memory: it
 //     ends with the server, and no other site or subdomain can set it.
 //   - A write from the board carries the session's own second token in a
@@ -83,8 +83,8 @@ type Users interface {
 	User(id int) (db.User, error)
 	Owner(i db.Identity) (db.User, error)
 	SignedIn(i db.Identity, name string) (db.User, error)
-	Rename(id int, name string) (db.User, error)
-	Adopt(issuer string) error
+	TakeName(id int, name string) (db.User, error)
+	Adopted() error
 }
 
 // Ran is what a command did: what it printed, whether it is one that changes
@@ -162,16 +162,10 @@ func NewHosted(cfg HostedConfig) (*Hosted, error) {
 			unlock()
 		}
 	}()
-	if err := cfg.Users.Adopt(cfg.Issuer); err != nil {
+	if err := cfg.Users.Adopted(); err != nil {
 		return nil, err
 	}
-	tokens, err := openTokens(cfg.State, func(subject string) (int, error) {
-		u, err := cfg.Users.Owner(db.Identity{Issuer: cfg.Issuer, Subject: subject})
-		if errors.Is(err, db.ErrNoUser) {
-			return 0, nil
-		}
-		return u.ID, err
-	})
+	tokens, err := openTokens(cfg.State)
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +337,7 @@ func (h *Hosted) cookieName(name string) string {
 }
 
 // sessionOf is the session a request brings, as long as its login still is that
-// of the same user and they are active, under the name they have now.
+// of the same user, without a break, and they are active. It has the name of now.
 func (h *Hosted) sessionOf(r *http.Request) (session, bool, error) {
 	c, _ := r.Cookie(h.cookieName("session"))
 	if c == nil {
@@ -359,20 +353,20 @@ func (h *Hosted) sessionOf(r *http.Request) (session, bool, error) {
 	if errors.Is(err, db.ErrNoUser) {
 		return session{}, false, nil
 	}
-	if err != nil || u.ID != s.user || !u.Active {
+	if err != nil || u.ID != s.user || !u.Active || !equal(u.Session, s.login) {
 		return session{}, false, err
 	}
-	s.actor = u.Name
+	s.actor, s.key = u.Name, u.Key
 	return s.session, true, nil
 }
 
-// active is the user with a number, if they may use the server now.
-func (h *Hosted) active(id int) (db.User, bool, error) {
+// active is the user with a number and key, if they may use the server now.
+func (h *Hosted) active(id int, key string) (db.User, bool, error) {
 	u, err := h.cfg.Users.User(id)
 	if errors.Is(err, db.ErrNoUser) {
 		return u, false, nil
 	}
-	return u, err == nil && u.Active, err
+	return u, err == nil && u.Active && equal(u.Key, key), err
 }
 
 // rename changes the name of whoever asks.
@@ -385,11 +379,24 @@ func (h *Hosted) rename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := who(r)
-	name := strings.Join(strings.Fields(req.Name), " ")
-	u, err := h.cfg.Users.Rename(s.user, name)
-	h.changed(s, "", []string{"user rename", strconv.Itoa(s.user), name}, err)
-	if err != nil {
+	name := taskroll.PersonName(req.Name)
+	err := taskroll.CheckPersonName(name)
+	if err == nil && taskroll.Unnamed(name) {
+		err = fmt.Errorf("%q is what the server calls somebody without a name", name)
+	}
+	if err != nil { // not logged: it may be an e-mail address
 		fail(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+	u, err := h.cfg.Users.TakeName(s.user, name)
+	h.changed(s, "", []string{"user rename", strconv.Itoa(s.user), name}, err)
+	if errors.Is(err, db.ErrNameTaken) {
+		fail(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+	if err != nil {
+		log.Printf("rename: %v", err)
+		fail(w, http.StatusInternalServerError, errors.New("the server could not save the name"))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"name": u.Name})
@@ -588,7 +595,7 @@ func (h *Hosted) callback(w http.ResponseWriter, r *http.Request) {
 			delete(h.sessions, k)
 		}
 	}
-	h.sessions[sha256.Sum256([]byte(id))] = hostedSession{session{user: u.ID, subject: subject, actor: u.Name, csrf: secret()}, now.Add(sessionLife)}
+	h.sessions[sha256.Sum256([]byte(id))] = hostedSession{session{user: u.ID, subject: subject, login: u.Session, actor: u.Name, csrf: secret()}, now.Add(sessionLife)}
 	h.mu.Unlock()
 	h.changed(session{user: u.ID, actor: u.Name}, "", []string{"sign-in", login.Issuer, subject}, nil)
 	http.SetCookie(w, h.cookie("session", id, sessionLife))
@@ -599,9 +606,9 @@ func (h *Hosted) callback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
-// identify trades the code for the ID token and returns what the
-// provider calls the account, and a name to show for it, "" when it has none. The access token that
-// comes with it goes no further than here.
+// identify trades the code for the ID token and returns what the provider
+// calls the account, and a name to show for it, "" when it has none. The access
+// token that comes with it goes no further than here.
 func (h *Hosted) identify(ctx context.Context, p *oidc.Provider, conf *oauth2.Config, code string, a attempt) (subject, name string, err error) {
 	t, err := conf.Exchange(ctx, code, oauth2.VerifierOption(a.Verifier))
 	if err != nil {
@@ -636,12 +643,12 @@ func (h *Hosted) identify(ctx context.Context, p *oidc.Provider, conf *oauth2.Co
 // the name of a user, nor what the server calls an account without a name.
 func nameOf(account string, names ...string) string {
 	for _, n := range names {
-		n = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		n = taskroll.PersonName(strings.Map(func(r rune) rune {
 			if taskroll.Visible(r) || unicode.IsSpace(r) {
 				return r
 			}
 			return -1
-		}, n)), " ")
+		}, n))
 		if n != account && !taskroll.Unnamed(n) && taskroll.CheckPersonName(n) == nil {
 			return n
 		}
@@ -659,7 +666,7 @@ func (h *Hosted) command(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Asked each time: whether they still may, and the name of now.
-	u, ok, err := h.active(t.User)
+	u, ok, err := h.active(t.User, t.Key)
 	if err != nil {
 		log.Printf("command: %v", err)
 		refuse(http.StatusInternalServerError, "the server could not read who you are")
@@ -694,7 +701,7 @@ func (h *Hosted) command(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Hosted) listTokens(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, h.tokens.of(who(r).user))
+	writeJSON(w, http.StatusOK, h.tokens.of(who(r).user, who(r).key))
 }
 
 func (h *Hosted) createToken(w http.ResponseWriter, r *http.Request) {
@@ -706,7 +713,7 @@ func (h *Hosted) createToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := who(r)
-	raw, t, err := h.tokens.create(s.user, req.Name, false, h.now())
+	raw, t, err := h.tokens.create(s.user, s.key, req.Name, false, h.now())
 	if err != nil {
 		fail(w, http.StatusUnprocessableEntity, err)
 		return
@@ -720,7 +727,7 @@ func (h *Hosted) createToken(w http.ResponseWriter, r *http.Request) {
 
 func (h *Hosted) revokeToken(w http.ResponseWriter, r *http.Request) {
 	s := who(r)
-	t, err := h.tokens.revoke(s.user, r.PathValue("id"))
+	t, err := h.tokens.revoke(s.user, s.key, r.PathValue("id"))
 	if err != nil {
 		fail(w, http.StatusUnprocessableEntity, err)
 		return

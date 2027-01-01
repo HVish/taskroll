@@ -14,6 +14,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/hvish/taskroll/internal/db"
 )
 
 // A hosted server's own state, beside the tracker: the access tokens and the
@@ -34,10 +36,16 @@ type token struct {
 	TokenInfo
 	Hash string `json:"hash"`
 	User int    `json:"user_id"`
+	Key  string `json:"user_key"` // db.User.Key when it was made
 	// Account is whose token it was in earlier releases: what the provider
-	// calls them. openTokens replaces it.
+	// calls them. Adopt replaces it.
 	Account string `json:"account,omitempty"`
 }
+
+func (t token) old() bool { return t.User == 0 }
+
+// is says whether the token is that of a user who has not been stopped since.
+func (t token) is(user int, key string) bool { return t.User == user && equal(t.Key, key) }
 
 // tokenPrefix lets a secret scanner, and a person, recognise one.
 const tokenPrefix = "taskroll_"
@@ -54,11 +62,15 @@ type tokenStore struct {
 	all  []token
 }
 
-// openTokens reads the tokens. Those of an earlier release go by what the
-// identity provider called somebody, and owner says which user that is. They are
-// all rewritten at once, and one of nobody is dropped: later, with another
-// provider, the same id could be somebody else.
-func openTokens(dir string, owner func(subject string) (int, error)) (*tokenStore, error) {
+func openTokens(dir string) (*tokenStore, error) {
+	s, err := readTokens(dir)
+	if err == nil && slices.ContainsFunc(s.all, token.old) {
+		err = errors.New("the access tokens are of an earlier release: say which provider it had with: taskroll server user adopt --issuer URL")
+	}
+	return s, err
+}
+
+func readTokens(dir string) (*tokenStore, error) {
 	s := &tokenStore{path: filepath.Join(dir, "tokens.json")}
 	raw, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -70,25 +82,55 @@ func openTokens(dir string, owner func(subject string) (int, error)) (*tokenStor
 	if err := json.Unmarshal(raw, &s.all); err != nil {
 		return nil, fmt.Errorf("%s: %w", s.path, err)
 	}
-	if !slices.ContainsFunc(s.all, func(t token) bool { return t.User == 0 }) {
-		return s, nil
+	return s, nil
+}
+
+// Adopt says that the logins and the access tokens an earlier release kept are
+// of the provider issuer. It returns how many logins, and the tokens that were
+// dropped as nobody's; the file as it was stays beside the new one. The server
+// must not be running.
+//
+// The tokens go first, by the logins that have no provider yet. So whatever is
+// interrupted, an id is never looked up at a provider it is not of.
+func Adopt(dir, issuer string, users *db.DB) (logins int64, dropped []string, err error) {
+	unlock, err := lockState(dir)
+	if err != nil {
+		return 0, nil, err
 	}
-	next := []token{}
-	for _, t := range s.all {
-		if t.User == 0 {
-			if t.User, err = owner(t.Account); err != nil {
-				return nil, err
-			}
-			t.Account = ""
+	defer unlock()
+	s, err := readTokens(dir)
+	if err != nil {
+		return 0, nil, err
+	}
+	if slices.ContainsFunc(s.all, token.old) {
+		raw, err := json.MarshalIndent(s.all, "", "  ")
+		if err != nil {
+			return 0, nil, err
 		}
-		if t.User != 0 {
+		if err := WriteSecret(s.path+".old", append(raw, '\n')); err != nil {
+			return 0, nil, err
+		}
+		next := []token{}
+		for _, t := range s.all {
+			if t.old() {
+				u, err := users.Owner(db.Identity{Subject: t.Account})
+				if errors.Is(err, db.ErrNoUser) {
+					dropped = append(dropped, t.Name)
+					continue
+				}
+				if err != nil {
+					return 0, nil, err
+				}
+				t.User, t.Key, t.Account = u.ID, u.Key, ""
+			}
 			next = append(next, t)
 		}
+		if err := s.save(next); err != nil {
+			return 0, nil, err
+		}
 	}
-	if err := s.save(next); err != nil {
-		return nil, err
-	}
-	return s, nil
+	logins, err = users.Adopt(issuer)
+	return logins, dropped, err
 }
 
 // save writes next and, only once it is on disk, makes it current.
@@ -130,12 +172,12 @@ func (s *tokenStore) use(raw string, now time.Time) (token, bool) {
 	return t, true
 }
 
-func (s *tokenStore) of(user int) []TokenInfo {
+func (s *tokenStore) of(user int, key string) []TokenInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	list := []TokenInfo{}
 	for _, t := range s.all {
-		if t.User == user {
+		if t.is(user, key) {
 			list = append(list, t.TokenInfo)
 		}
 	}
@@ -144,7 +186,7 @@ func (s *tokenStore) of(user int) []TokenInfo {
 
 // create makes a token. With replace, it takes the place of the user's
 // token of the same name, which stops working.
-func (s *tokenStore) create(user int, name string, replace bool, now time.Time) (string, TokenInfo, error) {
+func (s *tokenStore) create(user int, key, name string, replace bool, now time.Time) (string, TokenInfo, error) {
 	if !tokenName.MatchString(name) {
 		return "", TokenInfo{}, errTokenName
 	}
@@ -153,7 +195,7 @@ func (s *tokenStore) create(user int, name string, replace bool, now time.Time) 
 	n := 0
 	var next []token
 	for _, t := range s.all {
-		if t.User == user && t.Name == name && replace {
+		if t.User == user && (!t.is(user, key) || t.Name == name && replace) {
 			continue
 		}
 		next = append(next, t)
@@ -169,17 +211,17 @@ func (s *tokenStore) create(user int, name string, replace bool, now time.Time) 
 		return "", TokenInfo{}, fmt.Errorf("you have %d tokens; revoke one first", n)
 	}
 	raw := tokenPrefix + secret()
-	t := token{TokenInfo: TokenInfo{ID: secret()[:12], Name: name, Created: now.UTC().Truncate(time.Second)}, Hash: hashOf(raw), User: user}
+	t := token{TokenInfo: TokenInfo{ID: secret()[:12], Name: name, Created: now.UTC().Truncate(time.Second)}, Hash: hashOf(raw), User: user, Key: key}
 	if err := s.save(append(next, t)); err != nil {
 		return "", TokenInfo{}, err
 	}
 	return raw, t.TokenInfo, nil
 }
 
-func (s *tokenStore) revoke(user int, id string) (TokenInfo, error) {
+func (s *tokenStore) revoke(user int, key, id string) (TokenInfo, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	i := slices.IndexFunc(s.all, func(t token) bool { return t.User == user && t.ID == id })
+	i := slices.IndexFunc(s.all, func(t token) bool { return t.is(user, key) && t.ID == id })
 	if i < 0 {
 		return TokenInfo{}, errors.New("no such token")
 	}

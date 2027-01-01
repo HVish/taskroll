@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hvish/taskroll/internal/db"
 	"github.com/hvish/taskroll/internal/oidctest"
 )
 
@@ -39,12 +40,8 @@ func servedDemo(t *testing.T) (server *repo, client *repo, url string, id func(s
 	if err := os.MkdirAll(state, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	sum := sha256.Sum256([]byte(testToken))
-	tokens := fmt.Sprintf(`[{"id":"a","name":"laptop","created":"2026-10-01T00:00:00Z","hash":%q,"account":"7","user":"robin"}]`, hex.EncodeToString(sum[:]))
-	for path, body := range map[string]string{filepath.Join(state, "tokens.json"): tokens, filepath.Join(state, "secret"): "s3cret\n"} {
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(filepath.Join(state, "secret"), []byte("s3cret\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	ids := filepath.Join(server.dir, "ids.tsv")
 	want(t, server.tr("server", "import", "SHOP", "docs/tasks", "--data", server.dir, "--map", ids), "imported ", " as SHOP", "id(s) changed")
@@ -65,6 +62,22 @@ func servedDemo(t *testing.T) (server *repo, client *repo, url string, id func(s
 		return became[old]
 	}
 	want(t, server.tr("server", "user", "add", "7", "--name", "robin", "--data", server.dir, "--issuer", "http://127.0.0.1:1"), "user 1, robin: access yes")
+	d, err := db.Open(server.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := d.User(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(testToken))
+	tokens := fmt.Sprintf(`[{"id":"a","name":"laptop","created":"2026-10-01T00:00:00Z","hash":%q,"user_id":1,"user_key":%q}]`, hex.EncodeToString(sum[:]), u.Key)
+	if err := os.WriteFile(filepath.Join(state, "tokens.json"), []byte(tokens), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	addr := freeAddr(t)
 	url = "http://" + addr
 	c := exec.Command(bin, "server", "--url", url, "--listen", addr, "--data", server.dir, "--issuer", "http://127.0.0.1:1",

@@ -182,6 +182,8 @@ type Server struct {
 type session struct {
 	user        int    // the number of a server's user
 	subject     string // the login they came by, as the provider calls it
+	key         string // db.User.Key
+	login       string // db.User.Session
 	actor, csrf string
 }
 

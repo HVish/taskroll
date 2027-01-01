@@ -2,10 +2,13 @@ package cli
 
 import (
 	"cmp"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -349,4 +352,67 @@ func TestListByAssignee(t *testing.T) {
 			t.Errorf("%q: %q", c.args, got)
 		}
 	}
+}
+
+// A server of an earlier release does not start until somebody says which
+// provider it had, and that has to be one.
+func TestAdopt(t *testing.T) {
+	data, store, _ := newStore(t)
+	idp := oidctest.New(t)
+	user := func(args ...string) (string, error) {
+		cmd := serverCmd()
+		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		var o strings.Builder
+		cmd.SetOut(&o)
+		cmd.SetErr(&o)
+		cmd.SetArgs(append([]string{"user"}, append(args, "--data", data)...))
+		err := cmd.ExecuteContext(t.Context())
+		return o.String(), err
+	}
+	if _, err := store.AddUser(db.Identity{Issuer: "https://x.example", Subject: "7"}, "robin"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", filepath.Join(data, db.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	if _, err := raw.Exec(`UPDATE identity SET issuer = ''`); err != nil {
+		t.Fatal(err)
+	}
+	tokens := filepath.Join(stateDir(data), "tokens.json")
+	if err := os.MkdirAll(stateDir(data), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tokens, []byte(`[{"id":"a","name":"mine","created":"2026-10-01T00:00:00Z","hash":"h1","account":"7","user":"robin"},{"id":"b","name":"lost","created":"2026-10-01T00:00:00Z","hash":"h2","account":"9","user":"kim"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := hostedConfig(store, "http://127.0.0.1:1", everything)
+	cfg.Issuer, cfg.ClientID, cfg.ClientSecret, cfg.State = idp.URL, "c", "s", stateDir(data)
+	if _, err := web.NewHosted(cfg); err == nil || !strings.Contains(err.Error(), "user adopt") {
+		t.Fatalf("it starts: %v", err)
+	}
+	if _, err := user("adopt", "--issuer", idp.URL+"/"); err == nil || store.Adopted() == nil {
+		t.Errorf("another address than the provider's own: %v", err)
+	}
+	if _, err := user("adopt"); err == nil {
+		t.Error("no issuer given")
+	}
+	got, err := user("adopt", "--issuer", idp.URL)
+	if err != nil || !strings.Contains(got, "1 login(s)") || !strings.Contains(got, "1 access token(s) of nobody here: lost") {
+		t.Errorf("%s %v", got, err)
+	}
+	u, err := store.Owner(db.Identity{Issuer: idp.URL, Subject: "7"})
+	if err != nil || u.ID != 1 {
+		t.Fatalf("%+v %v", u, err)
+	}
+	now, err := os.ReadFile(tokens)
+	if err != nil || !strings.Contains(string(now), `"user_key": "`+u.Key+`"`) || strings.Contains(string(now), "account") || strings.Contains(string(now), "h2") {
+		t.Errorf("%s %v", now, err)
+	}
+	srv, err := web.NewHosted(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Close()
 }

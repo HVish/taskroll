@@ -66,8 +66,10 @@ const appID = 0x7461736b // "task"
 // number of our own, with a name that is theirs to change, and active says
 // whether they may use the server; one from an import may not, and has no login.
 // identity is what an identity provider calls them. Version 4 did not say which
-// provider that was, so such a login has none until the server starts with it
-// (Adopt). Nor did it know who was let in: nobody is, until somebody says so.
+// provider that was, so such a login has none until somebody says it (Adopt).
+// The keys are random. What is kept outside of the database, a session or an
+// access token, has them beside the number: they are others once access ended,
+// or in a database where the number is somebody else's. Nor did it know who was let in: nobody is, until somebody says so.
 // Rebuilding person needs nobody to point to it meanwhile.
 var migrations = []string{`
 CREATE TABLE project (
@@ -158,6 +160,7 @@ CREATE TABLE identity (
 	issuer  TEXT NOT NULL,
 	subject TEXT NOT NULL CHECK (subject <> ''),
 	person  INTEGER NOT NULL REFERENCES person (id),
+	key     TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))),
 	PRIMARY KEY (issuer, subject)
 ) STRICT;
 CREATE TABLE person_4 AS SELECT id, account, name FROM person;
@@ -167,7 +170,8 @@ DROP TABLE person;
 CREATE TABLE person (
 	id     INTEGER PRIMARY KEY AUTOINCREMENT,
 	name   TEXT NOT NULL CHECK (name <> ''),
-	active INTEGER NOT NULL DEFAULT 0 CHECK (active IN (0, 1))
+	active INTEGER NOT NULL DEFAULT 0 CHECK (active IN (0, 1)),
+	key    TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16))))
 ) STRICT;
 INSERT INTO person (id, name) SELECT id, name FROM person_4 ORDER BY id;
 DELETE FROM sqlite_sequence WHERE name = 'person' AND seq = 0;

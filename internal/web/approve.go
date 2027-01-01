@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -55,6 +56,7 @@ const (
 
 type approval struct {
 	user                   int
+	key                    string // the user's, which ends with their access
 	actor, name, challenge string
 	expires                time.Time
 }
@@ -96,7 +98,7 @@ func (h *Hosted) approve(w http.ResponseWriter, r *http.Request) {
 	}
 	full := len(h.approvals) >= maxApprovals || pending >= maxPending
 	if !full {
-		h.approvals[sha256.Sum256([]byte(code))] = approval{user: s.user, actor: s.actor, name: req.Name, challenge: req.Challenge, expires: now.Add(approvalLife)}
+		h.approvals[sha256.Sum256([]byte(code))] = approval{user: s.user, key: s.key, actor: s.actor, name: req.Name, challenge: req.Challenge, expires: now.Add(approvalLife)}
 	}
 	h.mu.Unlock()
 	if full {
@@ -124,11 +126,17 @@ func (h *Hosted) exchange(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusUnauthorized, "this approval is not valid any more; run login again")
 		return
 	}
-	if _, ok, err := h.active(a.user); err != nil || !ok {
+	_, ok, err := h.active(a.user, a.key)
+	if err != nil {
+		log.Printf("exchange: %v", err)
+		refuse(http.StatusInternalServerError, "the server could not read who you are")
+		return
+	}
+	if !ok {
 		refuse(http.StatusUnauthorized, "this approval is not valid any more; run login again")
 		return
 	}
-	raw, t, err := h.tokens.create(a.user, a.name, true, now)
+	raw, t, err := h.tokens.create(a.user, a.key, a.name, true, now)
 	if err != nil {
 		refuse(http.StatusUnprocessableEntity, err.Error())
 		return

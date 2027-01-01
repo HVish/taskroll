@@ -21,7 +21,16 @@ type User struct {
 	Name       string
 	Active     bool
 	Identities []Identity
+	// Key is what an access token has to match. It changes when the user is
+	// stopped.
+	Key string
+	// Session is the same for a session, of the login that was asked about. It
+	// changes when that is unlinked, too.
+	Session string
 }
+
+// ErrNameTaken is a name that another user has.
+var ErrNameTaken = errors.New("somebody else here goes by that name: add something that tells you apart")
 
 // ErrNoUser is a login that belongs to nobody here.
 var ErrNoUser = errors.New("no such user")
@@ -53,7 +62,7 @@ func people(tx *sql.Tx) ([]person, error) {
 
 func userOf(tx *sql.Tx, id int) (User, error) {
 	u := User{ID: id}
-	err := tx.QueryRow(`SELECT name, active FROM person WHERE id = ?`, id).Scan(&u.Name, &u.Active)
+	err := tx.QueryRow(`SELECT name, active, key FROM person WHERE id = ?`, id).Scan(&u.Name, &u.Active, &u.Key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, fmt.Errorf("%w: %d", ErrNoUser, id)
 	}
@@ -109,16 +118,24 @@ func (d *DB) Users() (out []User, err error) {
 	return out, err
 }
 
+func ownerOf(tx *sql.Tx, i Identity) (User, error) {
+	id, err := owner(tx, i)
+	if err != nil {
+		return User{}, err
+	}
+	u, err := userOf(tx, id)
+	if err != nil {
+		return User{}, err
+	}
+	var login string
+	err = tx.QueryRow(`SELECT key FROM identity WHERE issuer = ? AND subject = ?`, i.Issuer, i.Subject).Scan(&login)
+	u.Session = login + u.Key
+	return u, err
+}
+
 // Owner is whose login i is, or ErrNoUser. They need not be active.
 func (d *DB) Owner(i Identity) (u User, err error) {
-	err = d.read(func(tx *sql.Tx) error {
-		id, err := owner(tx, i)
-		if err != nil {
-			return err
-		}
-		u, err = userOf(tx, id)
-		return err
-	})
+	err = d.read(func(tx *sql.Tx) error { u, err = ownerOf(tx, i); return err })
 	return u, err
 }
 
@@ -126,24 +143,25 @@ func (d *DB) Owner(i Identity) (u User, err error) {
 // for them. That is taken only by one who has no name here yet: from then on it
 // is their own to change, and the provider's does not touch it.
 func (d *DB) SignedIn(i Identity, name string) (u User, err error) {
+	nameless := func() bool { return u.Active && name != "" && taskroll.Unnamed(u.Name) }
+	if u, err = d.Owner(i); err != nil || !nameless() {
+		return u, err // a stranger never gets to write
+	}
 	err = d.write(func(tx *sql.Tx) error {
-		id, err := owner(tx, i)
-		if err != nil {
+		if u, err = ownerOf(tx, i); err != nil || !nameless() {
 			return err
 		}
-		if u, err = userOf(tx, id); err != nil || !u.Active || name == "" || !taskroll.Unnamed(u.Name) {
+		if err := rename(tx, u.ID, name); err != nil {
 			return err
 		}
-		if err := rename(tx, id, name); err != nil {
-			return err
-		}
-		u.Name = name
-		return nil
+		u, err = ownerOf(tx, i)
+		return err
 	})
 	return u, err
 }
 
 func rename(tx *sql.Tx, id int, name string) error {
+	name = taskroll.PersonName(name)
 	if err := taskroll.CheckPersonName(name); err != nil {
 		return err
 	}
@@ -174,13 +192,30 @@ func (d *DB) Rename(id int, name string) (User, error) {
 	return d.change(id, func(tx *sql.Tx, _ User) error { return rename(tx, id, name) })
 }
 
-// SetActive lets somebody use the server, or stops them.
+// TakeName is Rename by the user itself, who cannot take the name of another.
+func (d *DB) TakeName(id int, name string) (User, error) {
+	return d.change(id, func(tx *sql.Tx, _ User) error {
+		all, err := people(tx)
+		if err != nil {
+			return err
+		}
+		for _, p := range all {
+			if p.id != id && (p.active || p.known) && strings.EqualFold(taskroll.PersonName(p.name), taskroll.PersonName(name)) {
+				return ErrNameTaken
+			}
+		}
+		return rename(tx, id, name)
+	})
+}
+
+// SetActive lets somebody use the server, or stops them. The sessions and
+// access tokens of one who was stopped do not come back.
 func (d *DB) SetActive(id int, active bool) (User, error) {
 	return d.change(id, func(tx *sql.Tx, u User) error {
 		if active && len(u.Identities) == 0 {
 			return fmt.Errorf("%s has no login; link one first", u.Name)
 		}
-		_, err := tx.Exec(`UPDATE person SET active = ? WHERE id = ?`, active, id)
+		_, err := tx.Exec(`UPDATE person SET active = ?1, key = iif(?1, key, lower(hex(randomblob(16)))) WHERE id = ?2`, active, id)
 		return err
 	})
 }
@@ -273,26 +308,34 @@ func free(tx *sql.Tx, i Identity) error {
 	return fmt.Errorf("this login is that of user %d, %s", u.ID, u.Name)
 }
 
-// adopted refuses to touch logins while some have no provider. The next start
-// would take them for logins of the provider it has, which must be the old one.
+// adopted refuses to go on while some logins have no provider.
 func adopted(tx *sql.Tx) error {
 	var n int
 	if err := tx.QueryRow(`SELECT count(*) FROM identity WHERE issuer = ''`).Scan(&n); err != nil || n == 0 {
 		return err
 	}
-	return errors.New("an earlier release did not write down which provider its logins are of: start the server once with that provider, then change them")
+	return errors.New("an earlier release did not write down which provider its logins are of: say it with: taskroll server user adopt --issuer URL")
 }
 
+// Adopted returns an error while there are logins of which nobody has said the
+// provider.
+func (d *DB) Adopted() error { return d.read(adopted) }
+
 // Adopt says of which provider the logins are that an earlier release kept
-// without it. That is the one the server had then.
-func (d *DB) Adopt(issuer string) error {
+// without it, and returns how many. That is the one the server had then.
+func (d *DB) Adopt(issuer string) (n int64, err error) {
 	if issuer == "" {
-		return errors.New("no provider")
+		return 0, errors.New("no provider")
 	}
-	return d.write(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE identity SET issuer = ? WHERE issuer = ''`, issuer)
+	err = d.write(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE identity SET issuer = ? WHERE issuer = ''`, issuer)
+		if err != nil {
+			return err
+		}
+		n, err = res.RowsAffected()
 		return err
 	})
+	return n, err
 }
 
 // People are those who can be assigned a task of the project key, or with no

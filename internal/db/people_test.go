@@ -176,7 +176,7 @@ func TestNamesAreTheirOwn(t *testing.T) {
 	if u, err := d.Rename(1, "alex"); err != nil || u.Name != "alex" {
 		t.Errorf("%+v %v", u, err)
 	}
-	for _, bad := range []string{"", " alex", "a@example.com", "account 2", "me", "robin#3", "a\nb"} {
+	for _, bad := range []string{"", "a@example.com", "account 2", "me", "robin#3", "a\x00b", "a\u200bb"} {
 		if _, err := d.Rename(1, bad); err == nil {
 			t.Errorf("%q is a name", bad)
 		}
@@ -283,17 +283,20 @@ func TestPeopleOfVersion4(t *testing.T) {
 	if _, err := d.Owner(login("3")); !errors.Is(err, ErrNoUser) {
 		t.Error(err)
 	}
-	if _, err := d.Link(1, login("5")); err == nil || !strings.Contains(err.Error(), "start the server once") {
+	if _, err := d.Link(1, login("5")); err == nil || !strings.Contains(err.Error(), "user adopt") {
 		t.Error(err)
 	}
 	if _, err := d.SetActive(1, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.Adopt(idp); err != nil {
+	if _, err := d.Unlink(Identity{"", "3"}); err == nil || d.Adopted() == nil {
+		t.Error("a login of no known provider was touched")
+	}
+	if n, err := d.Adopt(idp); err != nil || n != 2 {
 		t.Fatal(err)
 	}
 	// Another provider at a later start gets none of them.
-	if err := d.Adopt("https://sso.example.com"); err != nil {
+	if n, err := d.Adopt("https://sso.example.com"); err != nil || n != 0 || d.Adopted() != nil {
 		t.Fatal(err)
 	}
 	if u, err := d.Owner(login("3")); err != nil || u.ID != 1 || !u.Active {
@@ -611,5 +614,29 @@ func TestAssignIsUndoneWithTheRest(t *testing.T) {
 	var n int
 	if err2 := d.sql.QueryRow(`SELECT count(*) FROM item WHERE assignee IS NOT NULL`).Scan(&n); err == nil || err2 != nil || n != 0 || dump(t, d.sql) != before {
 		t.Errorf("%v; %d assigned, %v", err, n, err2)
+	}
+}
+
+func TestTakeName(t *testing.T) {
+	t.Parallel()
+	d, _ := two(t)
+	signIn(t, d, map[string]string{"a": "robin", "b": "kim"})
+	for _, name := range []string{"robin", "ROBIN", " robin ", "\uff52obin"} {
+		if _, err := d.TakeName(2, name); !errors.Is(err, ErrNameTaken) {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+	for _, name := range []string{"robin\uff03\uff13", "account \uff13", ""} {
+		if u, err := d.TakeName(2, name); err == nil {
+			t.Errorf("%q is taken: %+v", name, u)
+		}
+	}
+	for typed, want := range map[string]string{"KIM": "KIM", "Jose\u0301  B": "Jos\u00e9 B"} {
+		if u, err := d.TakeName(2, typed); err != nil || u.Name != want {
+			t.Errorf("%q: %+v %v", typed, u, err)
+		}
+	}
+	if _, err := d.Rename(2, "robin"); err != nil {
+		t.Errorf("whoever runs the server can give two people one name: %v", err)
 	}
 }

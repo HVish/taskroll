@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"context"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -38,6 +41,11 @@ func serverUserCmd() *cobra.Command {
 		Args: cobra.NoArgs,
 	}
 	var data, issuer string
+	answers := func(cmd *cobra.Command, issuer string) error {
+		ctx, cancel := context.WithTimeout(cmd.Context(), 10*time.Second)
+		defer cancel()
+		return web.CheckIssuer(ctx, issuer)
+	}
 	// on runs one change, prints how the user is then, and logs it.
 	on := func(cmd *cobra.Command, args []string, fn func(d *db.DB, issuer string) (db.User, error)) error {
 		root, err := dataDir(data)
@@ -61,6 +69,11 @@ func serverUserCmd() *cobra.Command {
 			return err
 		}
 		out{cmd.OutOrStdout()}.printf("%s\n", describe(u))
+		if cmd.Name() == "add" || cmd.Name() == "link" {
+			if err := answers(cmd, issuer); err != nil {
+				warn(os.Stderr, "that login works only if %s is the provider's exact address, and none answered there: %v", issuer, err)
+			}
+		}
 		note := append([]string{"user " + cmd.Name()}, args...)
 		if strings.HasPrefix(cmd.Name(), "add") || strings.HasSuffix(cmd.Name(), "link") {
 			note = append(note, issuer)
@@ -74,9 +87,15 @@ func serverUserCmd() *cobra.Command {
 		}
 		return n, nil
 	}
-	login := func(issuer, subject string) (db.Identity, error) {
+	needIssuer := func(issuer string) error {
 		if issuer == "" {
-			return db.Identity{}, fmt.Errorf("give --issuer, the provider's address: none is set by %s", inv("server setup"))
+			return fmt.Errorf("give --issuer, the provider's address: none is set by %s", inv("server setup"))
+		}
+		return nil
+	}
+	login := func(issuer, subject string) (db.Identity, error) {
+		if err := needIssuer(issuer); err != nil {
+			return db.Identity{}, err
 		}
 		return db.Identity{Issuer: issuer, Subject: subject}, nil
 	}
@@ -157,7 +176,42 @@ func serverUserCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.AddCommand(add, list, unlink,
+	adopt := &cobra.Command{
+		Use: "adopt", Short: "Say which provider the logins of an earlier release are of", Args: cobra.NoArgs,
+		Long: "An earlier release kept what the provider called somebody, and not which provider that\n" +
+			"was. Name the one the server had then, with --issuer, before the server starts again:\n" +
+			"under another, the same id can be somebody else. The provider has to answer at exactly\n" +
+			"that address. Access tokens go to the same users; one that is nobody's is dropped, and\n" +
+			"the file as it was stays as tokens.json.old. The server must not be running.",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !cmd.Flags().Changed("issuer") {
+				return fmt.Errorf("give --issuer, the address of the provider the server had")
+			}
+			if err := answers(cmd, issuer); err != nil {
+				return err
+			}
+			root, err := dataDir(data)
+			if err != nil {
+				return err
+			}
+			d, err := openDB(root)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = d.Close() }()
+			n, dropped, err := web.Adopt(stateDir(root), issuer, d)
+			if err != nil {
+				return err
+			}
+			o := out{cmd.OutOrStdout()}
+			o.printf("%d login(s) are of %s\n", n, issuer)
+			if len(dropped) > 0 {
+				o.printf("dropped %d access token(s) of nobody here: %s\n", len(dropped), strings.Join(dropped, ", "))
+			}
+			return web.Note(stateDir(root), []string{"user adopt", issuer, fmt.Sprintf("logins=%d dropped=%d", n, len(dropped))})
+		},
+	}
+	cmd.AddCommand(add, adopt, list, unlink,
 		about("link N ID", "Let a user in by another login too", 2, func(d *db.DB, id int, args []string, issuer string) (db.User, error) {
 			i, err := login(issuer, args[0])
 			if err != nil {
@@ -168,7 +222,7 @@ func serverUserCmd() *cobra.Command {
 		about("rename N NAME", "Change what a user is called", 2, func(d *db.DB, id int, args []string, _ string) (db.User, error) {
 			return d.Rename(id, args[0])
 		}),
-		about("disable N", "Stop a user, their sessions and their tokens", 1, func(d *db.DB, id int, _ []string, _ string) (db.User, error) {
+		about("disable N", "Stop a user, and end their sessions and tokens for good", 1, func(d *db.DB, id int, _ []string, _ string) (db.User, error) {
 			return d.SetActive(id, false)
 		}),
 		about("enable N", "Let a user in again", 1, func(d *db.DB, id int, _ []string, _ string) (db.User, error) {
@@ -191,7 +245,7 @@ func logins(u db.User) string {
 	for _, i := range u.Identities {
 		from := i.Issuer
 		if from == "" {
-			from = "the provider so far"
+			from = "a provider not named yet"
 		}
 		all = append(all, i.Subject+" at "+from)
 	}

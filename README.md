@@ -206,7 +206,7 @@ The key and the format stay as they are. Settings that a record would no longer 
 ```sh
 taskroll server user add 7                       # sign in once: the page shows the id to add
 taskroll server user list                        # numbers, names, access and logins
-taskroll server user disable 2                   # stop somebody, at once; enable lets them in again
+taskroll server user disable 2                   # stop somebody, at once; enable lets them sign in again
 taskroll server user link 1 a81b --issuer https://sso.example.com
 ```
 
@@ -214,8 +214,9 @@ These commands run where the server's data is, also while it runs. Whoever can w
 
 - **A user is a number, a name and one or more logins.** Tasks, access tokens and access go by the number, so they stay when the name or the login changes.
 - **A login is a provider and its own id for somebody** (`sub`). The same id at another provider is somebody else. Nothing is linked by a name or an e-mail address, which can be given to another person.
-- **The name is the user's own.** The first sign-in takes the full name the provider has, or without one the user name. From then on it changes only here: in the account menu on the board, or with `server user rename`.
-- **To change the provider**, link everybody's login at the new one first, then run `server setup` with it and start the server again. One provider is used at a time. `unlink` ends a login that is no longer wanted.
+- **The name is the user's own.** The first sign-in takes the full name the provider has, or without one the user name. From then on it changes only here: in the account menu on the board, or with `server user rename`. Nobody can take a name that another user has; only `rename` can give two people one. Names of letters from different alphabets can still look alike: the log of changes has the user's number.
+- **To change the provider**, link everybody's login at the new one first, then run `server setup` with it and start the server again. One provider is used at a time. `unlink` ends a login that is no longer wanted, and its sessions; the user keeps the access tokens.
+- **Disabling somebody ends their sessions and access tokens for good.** After `enable` they sign in and run `taskroll login` again.
 
 ### Projects
 

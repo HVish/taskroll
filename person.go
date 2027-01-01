@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Person is somebody a task can be assigned to: a user of a server. In
@@ -70,6 +72,13 @@ func Visible(r rune) bool {
 
 // choice matches what PickPerson reads as something else than a name.
 var choice = regexp.MustCompile(`(?i)^(me|none)$|#[0-9]`)
+
+// PersonName is a name as it is kept, from one that somebody typed or a provider
+// sent: one space between words, and one way to write each character, so that
+// names which look the same are the same.
+func PersonName(typed string) string {
+	return strings.Join(strings.Fields(norm.NFKC.String(typed)), " ")
+}
 
 // CheckPersonName says whether name can be shown for a person. An e-mail
 // address cannot: a tracker neither keeps nor shows them. Nor can what is a way
