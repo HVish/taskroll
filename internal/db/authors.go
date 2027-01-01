@@ -77,17 +77,17 @@ func userNames(tx *sql.Tx) (map[int]string, error) {
 	return names, err
 }
 
-// Signed is a name that something is signed with and that is nobody's here:
-// one from an import, or from before a server kept who signed what.
+// Signed is a name, and how much is signed with it.
 type Signed struct {
 	Name  string
 	Times int
 }
 
-// Unknown lists those names, the most used first.
-func (d *DB) Unknown() (out []Signed, err error) {
+// Unknown lists the names of nobody here, the most used first. They are from an
+// import, or from before a server kept who signed what.
+func (d *DB) Unknown() ([]Signed, error) {
 	count := map[string]int{}
-	err = d.read(func(tx *sql.Tx) error {
+	err := d.read(func(tx *sql.Tx) error {
 		all, err := signedRows(tx)
 		if err != nil {
 			return err
@@ -113,6 +113,10 @@ func (d *DB) Unknown() (out []Signed, err error) {
 		}
 		return rows.Err()
 	})
+	return bySize(count), err
+}
+
+func bySize(count map[string]int) (out []Signed) {
 	for name, n := range count {
 		out = append(out, Signed{name, n})
 	}
@@ -125,7 +129,7 @@ func (d *DB) Unknown() (out []Signed, err error) {
 		}
 		return 1
 	})
-	return out, err
+	return out
 }
 
 // Credit makes everything that is signed with one of names, and is no user's,

@@ -18,7 +18,7 @@ Formats 1.2 and 2, record schemas 1 and 2. A tracker kept in its repository is u
 - A project is deleted for good, with everything in it, on the board only and by typing its key. The key can then be used again. No command does it.
 - An epic created in a project records when and by whom.
 - `edit` refuses a task's flags, such as `--size`, on an epic, where they used to do nothing. In a project `--description` changes an epic's text, and `show` prints it.
-- The server's database moves to version 6 when this release first opens it. Copy it before: earlier builds refuse it then.
+- The server's database moves to version 6 when this release first opens it. Stop the server and copy it before, and run no command of the new build on it while an earlier one still runs: that one would go on writing without what is new. Earlier builds refuse to open it then.
 - `component` on a task says which part of a project it is about. A repository can set it for what is added there.
 - A server keeps its tasks in a SQLite database, `taskroll.db`: a change is saved whole or not at all, and is on the disk before it is reported. `server import KEY DIR` copies a tracker's files in as a project, gives every record an id of the project, and checks the copy; `--map` writes the old and new ids. `server export KEY DIR` writes a project as files that a repository can go on with, and `--all DIR` every project as of one moment. A tracker in a repository stays files.
 - `server settings KEY` prints a project's settings, and `server settings KEY FILE` replaces them, also while the server runs. Settings that existing records would no longer pass are refused.

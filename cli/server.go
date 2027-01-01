@@ -288,6 +288,9 @@ func serverImportCmd() *cobra.Command {
 			default:
 				o.printf("%d id(s) changed, the first from %s to %s\n", len(res.IDs), res.IDs[0][0], res.IDs[0][1])
 			}
+			for _, s := range res.Signed {
+				o.printf("%d signature(s) of %s went to the user of that name\n", s.Times, s.Name)
+			}
 			for _, p := range res.People {
 				if p.Known {
 					o.printf("%d task(s) of %s went to the user of that name\n", p.Tasks, p.Name)

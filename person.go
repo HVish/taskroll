@@ -1,6 +1,7 @@
 package taskroll
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -48,8 +49,15 @@ func (p Person) Handle() string {
 	return "#" + strconv.Itoa(p.ID)
 }
 
-// MarshalJSON writes a person into a record by name.
-func (p Person) MarshalJSON() ([]byte, error) { return json.Marshal(p.Name) }
+// MarshalJSON writes a person into a record by name. It escapes no HTML, as a
+// record has none escaped; an encoder that is to escape it does so afterwards.
+func (p Person) MarshalJSON() ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	err := enc.Encode(p.Name)
+	return b.Bytes(), err
+}
 
 // UnmarshalJSON reads the name a record has.
 func (p *Person) UnmarshalJSON(raw []byte) error {

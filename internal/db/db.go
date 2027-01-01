@@ -262,8 +262,30 @@ func open(file string) (*DB, error) {
 // Close closes the database.
 func (d *DB) Close() error { return d.sql.Close() }
 
+// current refuses to go on when a newer build has changed the database since it
+// was opened: this one would leave out what it does not know.
+func current(tx *sql.Tx) error {
+	var have int
+	if err := tx.QueryRow(`SELECT user_version FROM pragma_user_version`).Scan(&have); err != nil {
+		return err
+	}
+	if have != len(migrations) {
+		return fmt.Errorf("a newer taskroll has changed the database since (version %d, this build knows %d); start that one", have, len(migrations))
+	}
+	return nil
+}
+
 // write runs fn in a transaction, which holds the write lock from its start.
 func (d *DB) write(fn func(tx *sql.Tx) error) error {
+	return d.transact(func(tx *sql.Tx) error {
+		if err := current(tx); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
+}
+
+func (d *DB) transact(fn func(tx *sql.Tx) error) error {
 	tx, err := d.sql.Begin()
 	if err != nil {
 		return err
@@ -283,6 +305,9 @@ func (d *DB) read(fn func(tx *sql.Tx) error) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := current(tx); err != nil {
+		return err
+	}
 	return fn(tx)
 }
 
@@ -295,7 +320,7 @@ func (d *DB) Check() error {
 }
 
 func (d *DB) migrate() error {
-	return d.write(func(tx *sql.Tx) error {
+	return d.transact(func(tx *sql.Tx) error {
 		var app, have, tables int
 		if err := tx.QueryRow(`SELECT (SELECT application_id FROM pragma_application_id), (SELECT user_version FROM pragma_user_version), (SELECT count(*) FROM sqlite_schema)`).Scan(&app, &have, &tables); err != nil {
 			return err

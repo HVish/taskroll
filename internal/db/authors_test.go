@@ -211,3 +211,122 @@ func TestAuthorsInAnExport(t *testing.T) {
 		t.Errorf("signed %q", signed(it))
 	}
 }
+
+// Whatever rewrites a record leaves who signed it where it was.
+func TestAuthorsStay(t *testing.T) {
+	t.Parallel()
+	d, _ := two(t)
+	may := signIn(t, d, map[string]string{"sub-a": "robin", "sub-b": "kim"})
+	robin, kim := d.For(1, may), d.For(2, may)
+	p, err := robin.Project("SHOP")
+	if err != nil {
+		t.Fatal(err)
+	}
+	it, err := p.AddTask("robin", taskroll.NewTask{Epic: "SHOP-1", Title: "mine", Depends: []string{"API-2", "API-3"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	comment(t, d.For(0, may), "somebody", it.ID, "a")
+	comment(t, robin, "robin", it.ID, "b")
+	want := "robin#1  somebody robin#1"
+	check := func(after string) {
+		t.Helper()
+		if got, _ := item(t, robin, it.ID); signed(got) != want {
+			t.Errorf("after %s it is signed %q, not %q", after, signed(got), want)
+		}
+	}
+	check("adding it")
+	// A reference follows the task it names.
+	if _, err := kim.Move("kim", "API-2", "SHOP", taskroll.Edit{Epic: "SHOP-1"}); err != nil {
+		t.Fatal(err)
+	}
+	check("a move of what it depends on")
+	// Somebody who does not see all of it changes it, and sees who signed it.
+	half := d.For(2, func(_ int, key string) bool { return key != "API" })
+	comment(t, half, "kim", it.ID, "c")
+	want += " kim#2"
+	check("a comment by one who does not see API")
+	if got, _ := item(t, half, it.ID); signed(got) != want {
+		t.Errorf("one who does not see API reads %q", signed(got))
+	}
+	if _, err := d.Board(1, may).DeleteProject("API", "API"); err != nil {
+		t.Fatal(err)
+	}
+	check("deleting a project it names")
+	if err := p.Reorder(it.ID, taskroll.Place{First: true}); err != nil {
+		t.Fatal(err)
+	}
+	check("sorting it")
+}
+
+// An import gives a signature to the one user who has the name and may use the
+// project, says so, and leaves every other name as it is.
+func TestAuthorsOfAnImport(t *testing.T) {
+	t.Parallel()
+	from, _ := two(t)
+	for _, name := range []string{"robin", "robin", "off", "twice", "account 1", "hidden"} {
+		comment(t, from.For(0, anyone), name, "SHOP-2", "x")
+	}
+	dir := filepath.Join(t.TempDir(), "x")
+	if err := from.Export("SHOP", dir); err != nil {
+		t.Fatal(err)
+	}
+	d := created(t)
+	signIn(t, d, map[string]string{"a": "", "b": "robin", "c": "off", "d": "twice", "e": "twice", "f": "hidden"})
+	if _, err := d.SetActive(3, false); err != nil {
+		t.Fatal(err)
+	}
+	res, err := d.Import("SHOP", dir, "", func(user int, _ string) bool { return user != 6 }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.Signed, []Signed{{"robin", 2}}) {
+		t.Errorf("it says %+v", res.Signed)
+	}
+	if it, _ := item(t, d.For(2, anyone), "SHOP-2"); !strings.HasSuffix(signed(it), " robin#2 robin#2 off twice account 1 hidden") {
+		t.Errorf("signed %q", signed(it))
+	}
+}
+
+func TestCreditArchived(t *testing.T) {
+	t.Parallel()
+	d, _ := two(t)
+	signIn(t, d, map[string]string{"a": "robin"})
+	comment(t, d.For(0, anyone), "old", "SHOP-2", "x")
+	if _, err := d.sql.Exec(`UPDATE item SET file = NULL, open = 0 WHERE key = 'SHOP-2'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, n, err := d.Credit(1, []string{"old"}); err != nil || n != 1 {
+		t.Errorf("%d %v", n, err)
+	}
+}
+
+// A column that does not fit its record is said, not guessed at.
+func TestAuthorsThatDoNotFit(t *testing.T) {
+	t.Parallel()
+	d, v := two(t)
+	signIn(t, d, map[string]string{"a": "robin"})
+	item(t, v, "SHOP-2") // and so it is in the cache
+	if _, err := d.sql.Exec(`UPDATE item SET authors = '{"comments":[1]}' WHERE key = 'SHOP-2'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := v.Index("SHOP"); err == nil || !strings.Contains(err.Error(), "fewer comments") {
+		t.Errorf("%v", err)
+	}
+}
+
+// A build that is still running when a newer one changes the database stops
+// using it.
+func TestChangedByANewerBuild(t *testing.T) {
+	t.Parallel()
+	d, v := two(t)
+	if _, err := d.sql.Exec(`PRAGMA user_version = 99`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Check(); err == nil || !strings.Contains(err.Error(), "newer taskroll") {
+		t.Errorf("a read: %v", err)
+	}
+	if err := v.NewProject("NEW", "x"); err == nil || !strings.Contains(err.Error(), "newer taskroll") {
+		t.Errorf("a write: %v", err)
+	}
+}

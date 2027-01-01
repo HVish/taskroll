@@ -433,7 +433,7 @@ func TestCreditByCommand(t *testing.T) {
 		return o.String()
 	}
 	list := at("ok", "list")
-	if !strings.Contains(list, "no user's") || !strings.Contains(list, "  ana\n") {
+	if !strings.Contains(list, "no user's") || !strings.Contains(list, "  \"ana\"\n") {
 		t.Fatalf("the list lacks the names that are left:\n%s", list)
 	}
 	at("no", "credit", "1")

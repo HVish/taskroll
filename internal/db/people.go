@@ -441,10 +441,10 @@ type ImportedPerson struct {
 // is none, or several, or the name was made up by a server, it is kept as
 // somebody without a login, so no one gets the tasks of another. Whoever signed
 // something is found the same way, or else stays the name it has.
-func link(tx *sql.Tx, files []*taskroll.File, may func(user int) bool) ([]ImportedPerson, error) {
+func link(tx *sql.Tx, files []*taskroll.File, may func(user int) bool) ([]ImportedPerson, []Signed, error) {
 	all, err := people(tx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	called := func(name string) (out []int) { // the users
 		for _, p := range all {
@@ -454,12 +454,14 @@ func link(tx *sql.Tx, files []*taskroll.File, may func(user int) bool) ([]Import
 		}
 		return out
 	}
+	signed := map[string]int{}
 	ids, count := map[string]int{}, map[string]*ImportedPerson{}
 	var out []*ImportedPerson
 	each(files, func(it *taskroll.Item) {
 		eachAuthor(it, func(p *taskroll.Person) {
 			if of := called(p.Name); len(of) == 1 {
 				p.ID = of[0]
+				signed[p.Name]++
 			}
 		})
 		name := it.Assignee.Name
@@ -500,5 +502,5 @@ func link(tx *sql.Tx, files []*taskroll.File, may func(user int) bool) ([]Import
 	for i, p := range out {
 		list[i] = *p
 	}
-	return list, err
+	return list, bySize(signed), err
 }

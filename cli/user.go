@@ -154,7 +154,7 @@ func serverUserCmd() *cobra.Command {
 			}
 			o.printf("\nSigned with a name that is no user's (give them to one with: %s)\n", inv("server user credit N NAME"))
 			for _, s := range unknown {
-				o.printf("%6d  %s\n", s.Times, s.Name)
+				o.printf("%6d  %q\n", s.Times, s.Name)
 			}
 			return nil
 		},
